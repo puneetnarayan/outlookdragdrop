@@ -16,13 +16,14 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.1.11';
+  const VERSION = '0.1.12';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
   const known = new Map();      // attachmentId -> {id,name,contentType,size,t}
   let latestBatch = [];         // attachments from the most recent response
   let canary = null;            // X-OWA-CANARY value, if we can find one
+  const tokensByHost = {};      // host -> "Bearer …" (Outlook uses different tokens for different hosts)
   let authHeader = null;        // "Bearer …" copied from Outlook's own calls (kept in memory only, never logged)
   let svcPrefix = null;         // e.g. /owa/<mailbox>  (learned from Outlook's own requests)
   let svcOrigin = null;         // host Outlook itself sends attachment calls to (may differ from the page host)
@@ -68,10 +69,13 @@
     } catch (_) {}
     return null;
   }
-  function noteHeaders(headers) {
+  function hostOf(url) { try { return new URL(url, location.href).host; } catch (_) { return ''; } }
+  function noteHeaders(headers, url) {
     const c = readHeader(headers, 'x-owa-canary'); if (c) canary = c;
-    const t = readHeader(headers, 'authorization'); if (t && /^bearer /i.test(t)) authHeader = t;
+    const t = readHeader(headers, 'authorization');
+    if (t && /^bearer /i.test(t)) { authHeader = t; const h = hostOf(url); if (h) tokensByHost[h] = t; }
   }
+  const tokenFor = () => (svcOrigin && tokensByHost[hostOf(svcOrigin)]) || authHeader;
   const RX = /attachment|download|getfile|service\.svc\/s\//i;
   // Learn the mailbox path, canary and standard params from Outlook's own service.svc/s/ calls.
   // viaObserver: the URL came from the resource-timing log, which also contains OUR requests.
@@ -138,9 +142,10 @@
 
   const origFetch = window.fetch;
   window.fetch = async function (input, init) {
-    learn(typeof input === 'string' ? input : (input && (input.url || input.href)) || '', false, init || (input && typeof input === 'object' ? input : null));
-    noteHeaders(init && init.headers);
-    if (input && typeof input === 'object') noteHeaders(input.headers);
+    const reqUrl = typeof input === 'string' ? input : (input && (input.url || input.href)) || '';
+    learn(reqUrl, false, init || (input && typeof input === 'object' ? input : null));
+    noteHeaders(init && init.headers, reqUrl);
+    if (input && typeof input === 'object') noteHeaders(input.headers, reqUrl);
     const res = await origFetch.apply(this, arguments);
     try {
       const url = typeof input === 'string' ? input : (input && (input.url || input.href)) || '';
@@ -170,7 +175,7 @@
   XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
     const lk = String(k).toLowerCase();
     if (lk === 'x-owa-canary') canary = v;
-    if (lk === 'authorization' && /^bearer /i.test(String(v))) authHeader = v;
+    if (lk === 'authorization' && /^bearer /i.test(String(v))) { authHeader = v; const h = hostOf(this.__oddUrl); if (h) tokensByHost[h] = v; }
     return xSetHeader.apply(this, arguments);
   };
 
@@ -193,18 +198,23 @@
   const safeName = n => n.replace(/[\\/:*?"<>|\r\n]/g, '_');
 
   async function fetchBlob(a) {
-    const headers = {};
-    if (authHeader) headers['Authorization'] = authHeader;
-    const c = getCanary(); if (c) headers['X-OWA-CANARY'] = c;
-    const sameOrigin = !svcOrigin || svcOrigin === location.origin;
-    const opts = { headers };
-    if (ownInit) opts.credentials = ownInit.credentials; else if (sameOrigin) opts.credentials = 'include';
-    const r = await origFetch.call(window, attachmentUrl(a), opts);
+    const attempt = () => {
+      const headers = {};
+      const tok = tokenFor(); if (tok) headers['Authorization'] = tok;   // latest token for the attachments host
+      const c = getCanary(); if (c) headers['X-OWA-CANARY'] = c;
+      const sameOrigin = !svcOrigin || svcOrigin === location.origin;
+      const opts = { headers };
+      if (ownInit) opts.credentials = ownInit.credentials; else if (sameOrigin) opts.credentials = 'include';
+      return origFetch.call(window, attachmentUrl(a), opts);
+    };
+    let r = await attempt();
+    if (r.status === 401) { await new Promise(res => setTimeout(res, 1500)); r = await attempt(); }   // token may have just been refreshed
     const type = r.headers.get('content-type') || '';
     if (!r.ok || type.includes('text/html')) {
       let body = ''; try { body = (await r.text()).slice(0, 300); } catch (_) {}
-      log('download failed', r.status, type, body);
-      if (failures.length < 20) failures.push({ status: r.status, type, body: body.replace(/[A-Za-z0-9+\/=_%-]{24,}/g, '<id>'), triedAuth: !!authHeader, triedCanary: !!getCanary() });
+      const wa = (r.headers.get('www-authenticate') || '').slice(0, 200).replace(/[A-Za-z0-9+\/=_%-]{24,}/g, '<id>');
+      log('download failed', r.status, type, body, wa);
+      if (failures.length < 20) failures.push({ status: r.status, type, body: body.replace(/[A-Za-z0-9+\/=_%-]{24,}/g, '<id>'), wwwAuthenticate: wa, triedAuth: !!tokenFor(), tokenFromAttachmentsHost: !!(svcOrigin && tokensByHost[hostOf(svcOrigin)]), triedCanary: !!getCanary() });
       throw new Error(`HTTP ${r.status}`);
     }
     return r.blob();
@@ -249,14 +259,14 @@
     root.append(h('style', { textContent: `
         *{box-sizing:border-box;font:13px "Segoe UI",system-ui,sans-serif}
         .pill{background:#ff8c00;color:#fff;border:2px solid #fff;border-radius:16px;padding:8px 14px;font-size:10px;font-weight:700;cursor:pointer;box-shadow:0 2px 8px #0007}
-        .card{width:300px;background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px #0005;overflow:hidden}
+        .card{width:340px;background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px #0005;overflow:hidden}
         .hd{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#ff8c00;color:#fff;font-size:16px}
         .hd button{background:none;border:0;color:#fff;cursor:pointer;font-size:16px}
-        ul{list-style:none;margin:0;padding:6px;max-height:240px;overflow:auto}
-        li{padding:7px 8px;border-radius:5px;cursor:grab;display:flex;gap:6px;align-items:center;user-select:none}
+        ul{list-style:none;margin:0;padding:6px;max-height:300px;overflow:auto}
+        li{padding:5px 8px;border-radius:5px;cursor:grab;display:flex;gap:6px;align-items:flex-start;user-select:none}
         li:hover{background:#fff1e0}
-        li span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
-        li small{color:#666}
+        li span{flex:1;white-space:normal;overflow-wrap:anywhere;word-break:break-word;font-size:11px;line-height:1.3}
+        li small{color:#666;font-size:10px;white-space:nowrap;margin-top:1px}
         .ft{padding:8px;border-top:1px solid #ddd}
         .ft button{width:100%;padding:9px;border:2px solid #ff8c00;background:#fff;color:#c25e00;font-weight:600;border-radius:5px;cursor:pointer}
         .st{padding:0 10px 8px;color:#a4262c;font-size:12px}
@@ -290,7 +300,7 @@
       setTimeout(() => { recording = false; }, 90000);
     };
     diagBtn.onclick = async () => {
-      const text = JSON.stringify({ version: VERSION, hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: learned(), ownTemplate: svcOwn, learnedHost: svcOrigin ? new URL(svcOrigin).host : null, pageHost: location.host, ownCredentials: ownInit && ownInit.credentials, learnErrors, learnedParams: svcQuery ? svcQuery.map(([k, v]) => k + (v ? '=<set>' : '=<empty>')) : null, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
+      const text = JSON.stringify({ version: VERSION, hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: learned(), ownTemplate: svcOwn, tokenHosts: Object.keys(tokensByHost), learnedHost: svcOrigin ? new URL(svcOrigin).host : null, pageHost: location.host, ownCredentials: ownInit && ownInit.credentials, learnErrors, learnedParams: svcQuery ? svcQuery.map(([k, v]) => k + (v ? '=<set>' : '=<empty>')) : null, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
       try { await navigator.clipboard.writeText(text); statusEl.style.color = '#107c10'; statusEl.textContent = 'Diagnostics copied. Paste them into the chat.'; }
       catch (_) { const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'width:100%;height:120px'; card.append(t); t.select(); statusEl.textContent = 'Select all in the box below and copy it.'; }
     };
@@ -321,8 +331,11 @@
       const li = document.createElement('li');
       li.draggable = true;
       const span = document.createElement('span');
-      span.textContent = '📄 ' + a.name;
-      li.append(span);
+      span.textContent = a.name;
+      span.title = a.name;
+      const ic = document.createElement('i');
+      ic.textContent = '📄'; ic.style.cssText = 'font-style:normal;font-size:11px;flex:none';
+      li.append(ic, span);
       if (a.size) {
         const sm = document.createElement('small');
         sm.textContent = a.size > 1048576 ? (a.size / 1048576).toFixed(1) + ' MB' : Math.ceil(a.size / 1024) + ' KB';
