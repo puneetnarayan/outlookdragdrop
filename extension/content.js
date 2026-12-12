@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.1.9';
+  const VERSION = '0.1.10';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -25,6 +25,7 @@
   let canary = null;            // X-OWA-CANARY value, if we can find one
   let authHeader = null;        // "Bearer …" copied from Outlook's own calls (kept in memory only, never logged)
   let svcPrefix = null;         // e.g. /owa/<mailbox>  (learned from Outlook's own requests)
+  let svcOwn = false;           // true once svcQuery was copied from Outlook's OWN GetFileAttachment request
   let svcQuery = null;          // query params Outlook itself sends on /service.svc/s/ calls (values may be empty)
   let svcExtra = {};            // owa, scriptVer, clientId, origin ... copied from Outlook's own requests
   const failures = [];          // failed download attempts (status + redacted server text)
@@ -70,22 +71,29 @@
   }
   const RX = /attachment|download|getfile|service\.svc\/s\//i;
   // Learn the mailbox path, canary and standard params from Outlook's own service.svc/s/ calls.
-  function learn(url) {
+  // viaObserver: the URL came from the resource-timing log, which also contains OUR requests.
+  function learn(url, viaObserver) {
     try {
       const u = new URL(url, location.href);
       if (u.origin !== location.origin) return;
-      if (/GetFileAttachment/i.test(u.pathname)) return;           // never learn from our own requests
+      const isDl = /GetFileAttachment/i.test(u.pathname);
+      if (isDl && viaObserver) return;                              // never learn from our own requests
       const m = u.pathname.match(/^(\/owa(?:\/[^/]+)?)\/service\.svc\/s\//i);
       if (!m) return;
       const hasBox = m[1] !== '/owa';
       if (!hasBox && svcPrefix && svcPrefix !== '/owa') return;     // never downgrade to the bare path
       svcPrefix = m[1];
       const c = u.searchParams.get('X-OWA-CANARY'); if (c) canary = c;
-      // Copy Outlook's own parameter set (keeping empty values), minus per-request ones.
-      svcQuery = [...u.searchParams.entries()].filter(([k]) => !/^(id|thumbnailType|animation|size|isImagePreview)$/i.test(k));
+      if (isDl) {                                                   // Outlook's own download: copy it exactly
+        svcQuery = [...u.searchParams.entries()].filter(([k]) => k !== 'id'); svcOwn = true;
+      } else if (!svcOwn) {                                         // e.g. thumbnails: a weaker template
+        svcQuery = [...u.searchParams.entries()].filter(([k]) => !/^(id|thumbnailType|animation|size|isImagePreview)$/i.test(k));
+      }
       for (const k of ['owa', 'scriptVer', 'clientId', 'origin']) { const v = u.searchParams.get(k); if (v) svcExtra[k] = v; }
     } catch (_) {}
   }
+  const learned = () => !!(svcPrefix && svcPrefix !== '/owa');
+  const HINT = 'Not ready: in Outlook, click an attachment\'s own Download once (it can be any file), then hover a row here again.';
   function push(e) { requests.push(e); if (requests.length > 200) requests.shift(); log('request', e); }
   function logReq(kind, method, url, status, extra) {
     try {
@@ -120,7 +128,7 @@
   const cou = URL.createObjectURL;
   URL.createObjectURL = function (o) { if (recording && !inMine) push({ kind: 'createObjectURL', blobType: o && o.type, blobSize: o && o.size }); return cou.apply(this, arguments); };
   try {
-    new PerformanceObserver(l => l.getEntries().forEach(en => { learn(en.name); if (recording || RX.test(en.name)) logReq('resource:' + en.initiatorType, 'GET', en.name, en.responseStatus || '-'); }))
+    new PerformanceObserver(l => l.getEntries().forEach(en => { learn(en.name, true); if (recording || RX.test(en.name)) logReq('resource:' + en.initiatorType, 'GET', en.name, en.responseStatus || '-'); }))
       .observe({ type: 'resource', buffered: true });
   } catch (_) {}
 
@@ -171,8 +179,10 @@
   function attachmentUrl(a) {
     const q = new URLSearchParams();
     q.set('id', a.id);
-    if (svcQuery) { for (const [k, v] of svcQuery) q.append(k, v); }
-    else { const c = getCanary(); if (c) q.set('X-OWA-CANARY', c); for (const k in svcExtra) q.set(k, svcExtra[k]); }
+    if (svcQuery) {
+      for (const [k, v] of svcQuery) q.append(k, v);
+      if (!svcOwn && !q.has('isDownload')) q.set('isDownload', 'true');   // GUESSED value when not copied from Outlook's own download
+    } else { const c = getCanary(); if (c) q.set('X-OWA-CANARY', c); for (const k in svcExtra) q.set(k, svcExtra[k]); }
     return `${location.origin}${svcPrefix || '/owa'}/service.svc/s/GetFileAttachment?${q}`;
   }
 
@@ -197,6 +207,7 @@
   const failedAt = new Map();
   function prefetch(a) {
     if (blobs.has(a.id)) return;
+    if (!learned()) { if (statusEl) { statusEl.style.color = '#c25e00'; statusEl.textContent = HINT; } return; }
     if (Date.now() - (failedAt.get(a.id) || 0) < 30000) return;   // don't hammer the server after a failure
     blobs.set(a.id, null);
     fetchBlob(a).then(b => { inMine = true; try { blobs.set(a.id, URL.createObjectURL(b)); } finally { inMine = false; } log('ready', a.name); })
@@ -205,11 +216,18 @@
   }
 
   function startDrag(e, a) {
+    const url = blobs.get(a.id);
+    if (!url) {                       // never hand Chrome a direct URL: a failed one would be saved as a broken file
+      e.preventDefault();
+      if (statusEl) { statusEl.style.color = '#c25e00'; statusEl.textContent = learned() ? 'File not ready yet: hover the row for a second, then drag.' : HINT; }
+      log('drag cancelled (not prefetched)', a.name);
+      return;
+    }
     const mime = a.contentType || 'application/octet-stream';
     e.dataTransfer.effectAllowed = 'copy';
-    // Chromium-only: "mime:filename:absolute-url". Colons in filename are stripped.
-    e.dataTransfer.setData('DownloadURL', `${mime}:${safeName(a.name)}:${blobs.get(a.id) || attachmentUrl(a)}`);
-    log('drag start', a.name, blobs.get(a.id) ? '(prefetched blob)' : '(NOT prefetched, direct url)');
+    // Chromium-only: "mime:filename:url". Colons in filename are replaced.
+    e.dataTransfer.setData('DownloadURL', `${mime}:${safeName(a.name)}:${url}`);
+    log('drag start', a.name, '(prefetched blob)');
   }
 
   // ---------- 2. panel ----------
@@ -265,7 +283,7 @@
       setTimeout(() => { recording = false; }, 90000);
     };
     diagBtn.onclick = async () => {
-      const text = JSON.stringify({ version: VERSION, hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: !!(svcPrefix && svcPrefix !== '/owa'), learnedParams: svcQuery ? svcQuery.map(([k, v]) => k + (v ? '=<set>' : '=<empty>')) : null, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
+      const text = JSON.stringify({ version: VERSION, hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: learned(), ownTemplate: svcOwn, learnedParams: svcQuery ? svcQuery.map(([k, v]) => k + (v ? '=<set>' : '=<empty>')) : null, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
       try { await navigator.clipboard.writeText(text); statusEl.style.color = '#107c10'; statusEl.textContent = 'Diagnostics copied. Paste them into the chat.'; }
       catch (_) { const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'width:100%;height:120px'; card.append(t); t.select(); statusEl.textContent = 'Select all in the box below and copy it.'; }
     };
@@ -342,6 +360,7 @@
   async function saveAll(list) {
     statusEl.textContent = '';
     if (!list.length) return;
+    if (!learned()) { statusEl.style.color = '#c25e00'; statusEl.textContent = HINT; return; }
     try {
       const dir = await window.showDirectoryPicker({ mode: 'readwrite' });
       let n = 0;
