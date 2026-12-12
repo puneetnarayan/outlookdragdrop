@@ -16,6 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
+  const VERSION = '0.1.9';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -24,6 +25,7 @@
   let canary = null;            // X-OWA-CANARY value, if we can find one
   let authHeader = null;        // "Bearer …" copied from Outlook's own calls (kept in memory only, never logged)
   let svcPrefix = null;         // e.g. /owa/<mailbox>  (learned from Outlook's own requests)
+  let svcQuery = null;          // query params Outlook itself sends on /service.svc/s/ calls (values may be empty)
   let svcExtra = {};            // owa, scriptVer, clientId, origin ... copied from Outlook's own requests
   const failures = [];          // failed download attempts (status + redacted server text)
   const requests = [];          // log of attachment-related requests (paths/keys only)
@@ -72,10 +74,15 @@
     try {
       const u = new URL(url, location.href);
       if (u.origin !== location.origin) return;
+      if (/GetFileAttachment/i.test(u.pathname)) return;           // never learn from our own requests
       const m = u.pathname.match(/^(\/owa(?:\/[^/]+)?)\/service\.svc\/s\//i);
       if (!m) return;
+      const hasBox = m[1] !== '/owa';
+      if (!hasBox && svcPrefix && svcPrefix !== '/owa') return;     // never downgrade to the bare path
       svcPrefix = m[1];
       const c = u.searchParams.get('X-OWA-CANARY'); if (c) canary = c;
+      // Copy Outlook's own parameter set (keeping empty values), minus per-request ones.
+      svcQuery = [...u.searchParams.entries()].filter(([k]) => !/^(id|thumbnailType|animation|size|isImagePreview)$/i.test(k));
       for (const k of ['owa', 'scriptVer', 'clientId', 'origin']) { const v = u.searchParams.get(k); if (v) svcExtra[k] = v; }
     } catch (_) {}
   }
@@ -162,10 +169,10 @@
   }
 
   function attachmentUrl(a) {
-    const c = getCanary();
-    const q = new URLSearchParams({ id: a.id });
-    if (c) q.set('X-OWA-CANARY', c);
-    for (const k in svcExtra) q.set(k, svcExtra[k]);
+    const q = new URLSearchParams();
+    q.set('id', a.id);
+    if (svcQuery) { for (const [k, v] of svcQuery) q.append(k, v); }
+    else { const c = getCanary(); if (c) q.set('X-OWA-CANARY', c); for (const k in svcExtra) q.set(k, svcExtra[k]); }
     return `${location.origin}${svcPrefix || '/owa'}/service.svc/s/GetFileAttachment?${q}`;
   }
 
@@ -187,11 +194,13 @@
   }
 
   // dragstart must be synchronous, so the bytes are fetched ahead (on hover).
+  const failedAt = new Map();
   function prefetch(a) {
     if (blobs.has(a.id)) return;
+    if (Date.now() - (failedAt.get(a.id) || 0) < 30000) return;   // don't hammer the server after a failure
     blobs.set(a.id, null);
     fetchBlob(a).then(b => { inMine = true; try { blobs.set(a.id, URL.createObjectURL(b)); } finally { inMine = false; } log('ready', a.name); })
-      .catch(err => { blobs.delete(a.id); log('prefetch failed', a.name, err.message);
+      .catch(err => { blobs.delete(a.id); failedAt.set(a.id, Date.now()); log('prefetch failed', a.name, err.message);
         if (statusEl) { statusEl.style.color = '#a4262c'; statusEl.textContent = `Could not fetch "${a.name}" (${err.message}).`; } });
   }
 
@@ -238,7 +247,7 @@
     const recBtn = h('button', { className: 'all', textContent: 'Record Outlook download (90s)' });
     recBtn.style.marginTop = '6px';
     const card = h('div', { className: 'card' },
-      h('div', { className: 'hd' }, h('b', { textContent: 'Attachments' }), closeBtn),
+      h('div', { className: 'hd' }, h('b', { textContent: 'Attachments  v' + VERSION }), closeBtn),
       h('div', { className: 'tip', textContent: 'Drag a file into an open File Explorer window.' }),
       listEl,
       h('div', { className: 'ft' }, allBtn, diagBtn, recBtn),
@@ -256,7 +265,7 @@
       setTimeout(() => { recording = false; }, 90000);
     };
     diagBtn.onclick = async () => {
-      const text = JSON.stringify({ version: '0.1.8', hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: !!svcPrefix, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
+      const text = JSON.stringify({ version: VERSION, hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: !!(svcPrefix && svcPrefix !== '/owa'), learnedParams: svcQuery ? svcQuery.map(([k, v]) => k + (v ? '=<set>' : '=<empty>')) : null, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
       try { await navigator.clipboard.writeText(text); statusEl.style.color = '#107c10'; statusEl.textContent = 'Diagnostics copied. Paste them into the chat.'; }
       catch (_) { const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'width:100%;height:120px'; card.append(t); t.select(); statusEl.textContent = 'Select all in the box below and copy it.'; }
     };
