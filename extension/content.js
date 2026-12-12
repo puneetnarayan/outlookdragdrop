@@ -118,8 +118,8 @@
     host = document.createElement('div');
     host.style.cssText = 'position:fixed;right:24px;bottom:24px;z-index:2147483647;';
     root = host.attachShadow({ mode: 'open' });
-    root.innerHTML = `
-      <style>
+    const h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); kids.forEach(k => e.append(k)); return e; };
+    root.append(h('style', { textContent: `
         *{box-sizing:border-box;font:13px "Segoe UI",system-ui,sans-serif}
         .pill{background:#ff8c00;color:#fff;border:3px solid #fff;border-radius:32px;padding:16px 28px;font-size:20px;font-weight:700;cursor:pointer;box-shadow:0 4px 16px #0007}.pill *{font-size:20px}
         .card{width:300px;background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px #0005;overflow:hidden}
@@ -134,23 +134,24 @@
         .ft button{width:100%;padding:9px;border:2px solid #ff8c00;background:#fff;color:#c25e00;font-weight:600;border-radius:5px;cursor:pointer}
         .st{padding:0 10px 8px;color:#a4262c;font-size:12px}
         .tip{padding:6px 12px;color:#555;font-size:12px}
-      </style>
-      <button class="pill" part="pill"></button>
-      <div class="card" style="display:none">
-        <div class="hd"><b>Attachments</b><button class="x" title="Close">×</button></div>
-        <div class="tip">Drag a file into an open File Explorer window.</div>
-        <ul></ul>
-        <div class="ft"><button class="all">Save all to folder…</button></div>
-        <div class="st"></div>
-      </div>`;
-    pill = root.querySelector('.pill');
-    listEl = root.querySelector('ul');
-    statusEl = root.querySelector('.st');
-    const card = root.querySelector('.card');
+      ` }));
+    pill = h('button', { className: 'pill' });
+    listEl = h('ul');
+    statusEl = h('div', { className: 'st' });
+    const closeBtn = h('button', { className: 'x', title: 'Close', textContent: '×' });
+    const allBtn = h('button', { className: 'all', textContent: 'Save all to folder…' });
+    const card = h('div', { className: 'card' },
+      h('div', { className: 'hd' }, h('b', { textContent: 'Attachments' }), closeBtn),
+      h('div', { className: 'tip', textContent: 'Drag a file into an open File Explorer window.' }),
+      listEl,
+      h('div', { className: 'ft' }, allBtn),
+      statusEl);
+    card.style.display = 'none';
+    root.append(pill, card);
     const toggle = v => { open = v; card.style.display = v ? '' : 'none'; pill.style.display = v ? 'none' : ''; };
     pill.onclick = () => toggle(true);
-    root.querySelector('.x').onclick = () => toggle(false);
-    root.querySelector('.all').onclick = () => saveAll(visibleList());
+    closeBtn.onclick = () => toggle(false);
+    allBtn.onclick = () => saveAll(visibleList());
     document.documentElement.appendChild(host);
     toggle(false);
   }
@@ -167,6 +168,9 @@
 
   function render() {
     timer = null;
+    try { renderInner(); } catch (e) { console.error('[ODD] render failed', e); }
+  }
+  function renderInner() {
     if (!host) build();
     const list = visibleList();
     pill.textContent = list.length ? `📎 ${list.length} attachment${list.length === 1 ? '' : 's'} – drag me` : '📎 Attachments: none detected';
@@ -174,9 +178,14 @@
     for (const a of list) {
       const li = document.createElement('li');
       li.draggable = true;
-      const sz = a.size ? `<small>${a.size > 1048576 ? (a.size / 1048576).toFixed(1) + ' MB' : Math.ceil(a.size / 1024) + ' KB'}</small>` : '';
-      li.innerHTML = `<span></span>${sz}`;
-      li.firstChild.textContent = '📄 ' + a.name;
+      const span = document.createElement('span');
+      span.textContent = '📄 ' + a.name;
+      li.append(span);
+      if (a.size) {
+        const sm = document.createElement('small');
+        sm.textContent = a.size > 1048576 ? (a.size / 1048576).toFixed(1) + ' MB' : Math.ceil(a.size / 1024) + ' KB';
+        li.append(sm);
+      }
       li.addEventListener('dragstart', e => startDrag(e, a));
       listEl.appendChild(li);
     }
