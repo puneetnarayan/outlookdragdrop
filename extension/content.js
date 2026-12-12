@@ -22,6 +22,9 @@
   const known = new Map();      // attachmentId -> {id,name,contentType,size,t}
   let latestBatch = [];         // attachments from the most recent response
   let canary = null;            // X-OWA-CANARY value, if we can find one
+  let authHeader = null;        // "Bearer …" copied from Outlook's own calls (kept in memory only, never logged)
+  const requests = [];          // log of attachment-related requests (paths/keys only)
+  const blobs = new Map();      // attachmentId -> blob: URL, prefetched for dragging
 
   // ---------- 1. harvest metadata from Outlook's own calls ----------
 
@@ -45,24 +48,37 @@
     schedule();
   }
 
-  function noteCanary(headers) {
+  function readHeader(headers, name) {
     try {
-      if (!headers) return;
-      let v = null;
-      if (typeof headers.get === 'function') v = headers.get('x-owa-canary');
-      else if (Array.isArray(headers)) { const h = headers.find(p => String(p[0]).toLowerCase() === 'x-owa-canary'); v = h && h[1]; }
-      else for (const k in headers) if (k.toLowerCase() === 'x-owa-canary') v = headers[k];
-      if (v) canary = v;
+      if (!headers) return null;
+      if (typeof headers.get === 'function') return headers.get(name);
+      if (Array.isArray(headers)) { const h = headers.find(p => String(p[0]).toLowerCase() === name); return h && h[1]; }
+      for (const k in headers) if (k.toLowerCase() === name) return headers[k];
+    } catch (_) {}
+    return null;
+  }
+  function noteHeaders(headers) {
+    const c = readHeader(headers, 'x-owa-canary'); if (c) canary = c;
+    const t = readHeader(headers, 'authorization'); if (t && /^bearer /i.test(t)) authHeader = t;
+  }
+  function logReq(kind, method, url, status) {
+    try {
+      if (!/attachment|download|getfile/i.test(url)) return;
+      const u = new URL(url, location.href);
+      const e = { kind, method, path: u.pathname.replace(/[^/]{24,}/g, '<id>'), queryKeys: [...u.searchParams.keys()], status };
+      requests.push(e); if (requests.length > 50) requests.shift();
+      log('request', e);
     } catch (_) {}
   }
 
   const origFetch = window.fetch;
   window.fetch = async function (input, init) {
-    noteCanary(init && init.headers);
-    if (input && typeof input === 'object') noteCanary(input.headers);
+    noteHeaders(init && init.headers);
+    if (input && typeof input === 'object') noteHeaders(input.headers);
     const res = await origFetch.apply(this, arguments);
     try {
       const url = typeof input === 'string' ? input : (input && input.url) || '';
+      logReq('fetch', (init && init.method) || (input && input.method) || 'GET', url, res.status);
       if (url.includes('service.svc')) res.clone().json().then(ingest).catch(() => {});
     } catch (_) {}
     return res;
@@ -72,7 +88,9 @@
   const xSetHeader = XMLHttpRequest.prototype.setRequestHeader;
   XMLHttpRequest.prototype.open = function (m, url) {
     this.__oddUrl = String(url);
+    this.__oddMethod = m;
     this.addEventListener('load', () => {
+      logReq('xhr', this.__oddMethod, this.__oddUrl, this.status);
       try {
         if (!this.__oddUrl.includes('service.svc')) return;
         const body = this.responseType === 'json' ? this.response
@@ -83,7 +101,9 @@
     return xOpen.apply(this, arguments);
   };
   XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
-    if (String(k).toLowerCase() === 'x-owa-canary') canary = v;
+    const lk = String(k).toLowerCase();
+    if (lk === 'x-owa-canary') canary = v;
+    if (lk === 'authorization' && /^bearer /i.test(String(v))) authHeader = v;
     return xSetHeader.apply(this, arguments);
   };
 
@@ -102,12 +122,31 @@
 
   const safeName = n => n.replace(/[\\/:*?"<>|\r\n]/g, '_');
 
+  async function fetchBlob(a) {
+    const headers = {};
+    if (authHeader) headers['Authorization'] = authHeader;
+    const c = getCanary(); if (c) headers['X-OWA-CANARY'] = c;
+    const r = await origFetch.call(window, attachmentUrl(a), { credentials: 'include', headers });
+    const type = r.headers.get('content-type') || '';
+    if (!r.ok || type.includes('text/html')) throw new Error(`HTTP ${r.status}`);
+    return r.blob();
+  }
+
+  // dragstart must be synchronous, so the bytes are fetched ahead (on hover).
+  function prefetch(a) {
+    if (blobs.has(a.id)) return;
+    blobs.set(a.id, null);
+    fetchBlob(a).then(b => { blobs.set(a.id, URL.createObjectURL(b)); log('ready', a.name); })
+      .catch(err => { blobs.delete(a.id); log('prefetch failed', a.name, err.message);
+        if (statusEl) { statusEl.style.color = '#a4262c'; statusEl.textContent = `Could not fetch "${a.name}" (${err.message}).`; } });
+  }
+
   function startDrag(e, a) {
     const mime = a.contentType || 'application/octet-stream';
     e.dataTransfer.effectAllowed = 'copy';
     // Chromium-only: "mime:filename:absolute-url". Colons in filename are stripped.
-    e.dataTransfer.setData('DownloadURL', `${mime}:${safeName(a.name)}:${attachmentUrl(a)}`);
-    log('drag start', a.name);
+    e.dataTransfer.setData('DownloadURL', `${mime}:${safeName(a.name)}:${blobs.get(a.id) || attachmentUrl(a)}`);
+    log('drag start', a.name, blobs.get(a.id) ? '(prefetched blob)' : '(NOT prefetched, direct url)');
   }
 
   // ---------- 2. panel ----------
@@ -121,7 +160,7 @@
     const h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); kids.forEach(k => e.append(k)); return e; };
     root.append(h('style', { textContent: `
         *{box-sizing:border-box;font:13px "Segoe UI",system-ui,sans-serif}
-        .pill{background:#ff8c00;color:#fff;border:3px solid #fff;border-radius:32px;padding:16px 28px;font-size:20px;font-weight:700;cursor:pointer;box-shadow:0 4px 16px #0007}.pill *{font-size:20px}
+        .pill{background:#ff8c00;color:#fff;border:2px solid #fff;border-radius:16px;padding:8px 14px;font-size:10px;font-weight:700;cursor:pointer;box-shadow:0 2px 8px #0007}
         .card{width:300px;background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px #0005;overflow:hidden}
         .hd{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#ff8c00;color:#fff;font-size:16px}
         .hd button{background:none;border:0;color:#fff;cursor:pointer;font-size:16px}
@@ -186,6 +225,7 @@
         sm.textContent = a.size > 1048576 ? (a.size / 1048576).toFixed(1) + ' MB' : Math.ceil(a.size / 1024) + ' KB';
         li.append(sm);
       }
+      li.addEventListener('mouseenter', () => prefetch(a));
       li.addEventListener('dragstart', e => startDrag(e, a));
       listEl.appendChild(li);
     }
@@ -206,6 +246,7 @@
         if (label.includes(a.name) && label.length < a.name.length + 120 && (el.innerText || '').length < 400) {
           el.draggable = true;
           el.dataset.oddId = a.id;
+          prefetch(a);
           return;
         }
       }
@@ -227,12 +268,11 @@
       const dir = await window.showDirectoryPicker({ mode: 'readwrite' });
       let n = 0;
       for (const a of list) {
-        const r = await fetch(attachmentUrl(a), { credentials: 'include' });
-        const type = r.headers.get('content-type') || '';
-        if (!r.ok || type.includes('text/html')) throw new Error(`Could not download "${a.name}" (HTTP ${r.status}).`);
+        let blob;
+        try { blob = await fetchBlob(a); } catch (err) { throw new Error(`Could not download "${a.name}" (${err.message}).`); }
         const fh = await dir.getFileHandle(safeName(a.name), { create: true });
         const w = await fh.createWritable();
-        await w.write(await r.blob());
+        await w.write(blob);
         await w.close();
         n++;
       }
@@ -246,7 +286,7 @@
   }
 
   // Debug helpers for testing in the console.
-  window.__odd = { known, get latest() { return latestBatch; }, getCanary, attachmentUrl, ingest };
+  window.__odd = { requests, get hasToken() { return !!authHeader; }, known, get latest() { return latestBatch; }, getCanary, attachmentUrl, ingest };
 
   // Re-evaluate when the user opens another message.
   new MutationObserver(schedule).observe(document, { childList: true, subtree: true });
