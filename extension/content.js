@@ -23,6 +23,8 @@
   let latestBatch = [];         // attachments from the most recent response
   let canary = null;            // X-OWA-CANARY value, if we can find one
   let authHeader = null;        // "Bearer …" copied from Outlook's own calls (kept in memory only, never logged)
+  let svcPrefix = null;         // e.g. /owa/<mailbox>  (learned from Outlook's own requests)
+  let svcExtra = {};            // owa, scriptVer, clientId, origin ... copied from Outlook's own requests
   const failures = [];          // failed download attempts (status + redacted server text)
   const requests = [];          // log of attachment-related requests (paths/keys only)
   const blobs = new Map();      // attachmentId -> blob: URL, prefetched for dragging
@@ -63,6 +65,18 @@
     const t = readHeader(headers, 'authorization'); if (t && /^bearer /i.test(t)) authHeader = t;
   }
   const RX = /attachment|download|getfile|service\.svc\/s\//i;
+  // Learn the mailbox path, canary and standard params from Outlook's own service.svc/s/ calls.
+  function learn(url) {
+    try {
+      const u = new URL(url, location.href);
+      if (u.origin !== location.origin) return;
+      const m = u.pathname.match(/^(\/owa(?:\/[^/]+)?)\/service\.svc\/s\//i);
+      if (!m) return;
+      svcPrefix = m[1];
+      const c = u.searchParams.get('X-OWA-CANARY'); if (c) canary = c;
+      for (const k of ['owa', 'scriptVer', 'clientId', 'origin']) { const v = u.searchParams.get(k); if (v) svcExtra[k] = v; }
+    } catch (_) {}
+  }
   function logReq(kind, method, url, status) {
     try {
       if (!RX.test(url)) return;
@@ -85,12 +99,13 @@
   const fSubmit = HTMLFormElement.prototype.submit;
   HTMLFormElement.prototype.submit = function () { logReq('form', String(this.method || 'GET'), this.action || '', '-'); return fSubmit.apply(this, arguments); };
   try {
-    new PerformanceObserver(l => l.getEntries().forEach(en => { if (RX.test(en.name)) logReq('resource:' + en.initiatorType, 'GET', en.name, en.responseStatus || '-'); }))
+    new PerformanceObserver(l => l.getEntries().forEach(en => { learn(en.name); if (RX.test(en.name)) logReq('resource:' + en.initiatorType, 'GET', en.name, en.responseStatus || '-'); }))
       .observe({ type: 'resource', buffered: true });
   } catch (_) {}
 
   const origFetch = window.fetch;
   window.fetch = async function (input, init) {
+    learn(typeof input === 'string' ? input : (input && input.url) || '');
     noteHeaders(init && init.headers);
     if (input && typeof input === 'object') noteHeaders(input.headers);
     const res = await origFetch.apply(this, arguments);
@@ -107,6 +122,7 @@
   XMLHttpRequest.prototype.open = function (m, url) {
     this.__oddUrl = String(url);
     this.__oddMethod = m;
+    learn(this.__oddUrl);
     this.addEventListener('load', () => {
       logReq('xhr', this.__oddMethod, this.__oddUrl, this.status);
       try {
@@ -133,9 +149,10 @@
 
   function attachmentUrl(a) {
     const c = getCanary();
-    let u = `${location.origin}/owa/service.svc/s/GetFileAttachment?id=${encodeURIComponent(a.id)}`;
-    if (c) u += `&X-OWA-CANARY=${encodeURIComponent(c)}`;
-    return u;
+    const q = new URLSearchParams({ id: a.id });
+    if (c) q.set('X-OWA-CANARY', c);
+    for (const k in svcExtra) q.set(k, svcExtra[k]);
+    return `${location.origin}${svcPrefix || '/owa'}/service.svc/s/GetFileAttachment?${q}`;
   }
 
   const safeName = n => n.replace(/[\\/:*?"<>|\r\n]/g, '_');
@@ -217,7 +234,7 @@
     closeBtn.onclick = () => toggle(false);
     allBtn.onclick = () => saveAll(visibleList());
     diagBtn.onclick = async () => {
-      const text = JSON.stringify({ version: '0.1.6', hasToken: !!authHeader, hasCanary: !!getCanary(), requests, failures }, null, 2);
+      const text = JSON.stringify({ version: '0.1.7', hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: !!svcPrefix, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
       try { await navigator.clipboard.writeText(text); statusEl.style.color = '#107c10'; statusEl.textContent = 'Diagnostics copied. Paste them into the chat.'; }
       catch (_) { const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'width:100%;height:120px'; card.append(t); t.select(); statusEl.textContent = 'Select all in the box below and copy it.'; }
     };
