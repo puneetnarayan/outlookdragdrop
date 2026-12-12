@@ -16,11 +16,14 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.1.12';
+  const VERSION = '0.1.13';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
   const known = new Map();      // attachmentId -> {id,name,contentType,size,t}
+  let showAll = false;          // panel toggle: list every attachment seen, not only those on screen
+  const harvest = {};           // action/path -> number of attachments harvested (diagnostics)
+  const shapeNotes = new Set(); // key names (no values) of attachment-like data we could NOT parse
   let latestBatch = [];         // attachments from the most recent response
   let canary = null;            // X-OWA-CANARY value, if we can find one
   const tokensByHost = {};      // host -> "Bearer …" (Outlook uses different tokens for different hosts)
@@ -50,15 +53,30 @@
     for (const k in node) scan(node[k], out, depth + 1);
   }
 
-  function ingest(json) {
+  function shapeScan(node, tag, depth = 0, budget = { n: 4000 }) {
+    if (!node || typeof node !== 'object' || depth > 8 || budget.n-- < 0 || shapeNotes.size >= 15) return;
+    if (Array.isArray(node)) { node.slice(0, 5).forEach(n => shapeScan(n, tag, depth + 1, budget)); return; }
+    for (const k in node) {
+      const v = node[k];
+      if (/attachment/i.test(k) && v && typeof v === 'object') {
+        const sample = Array.isArray(v) ? v[0] : v;
+        shapeNotes.add(`${tag}: ${k} -> ${sample && typeof sample === 'object' ? Object.keys(sample).slice(0, 15).join(',') : typeof sample}`);
+      }
+      shapeScan(v, tag, depth + 1, budget);
+    }
+  }
+  function ingest(json, tag) {
+    tag = tag || 'unknown';
     const found = [];
     scan(json, found);
-    if (!found.length) return;
+    if (!found.length) { try { shapeScan(json, tag); } catch (_) {} return; }
+    harvest[tag] = (harvest[tag] || 0) + found.length;
     found.forEach(a => known.set(a.id, { ...a, t: Date.now() }));
     latestBatch = found;
     log('attachments seen:', found.map(a => a.name));
     schedule();
   }
+  function tagOf(url) { try { const u = new URL(url, location.href); return u.searchParams.get('action') || u.pathname.replace(/[^/]{24,}/g, '<id>'); } catch (_) { return 'unknown'; } }
 
   function readHeader(headers, name) {
     try {
@@ -150,7 +168,8 @@
     try {
       const url = typeof input === 'string' ? input : (input && (input.url || input.href)) || '';
       logReq('fetch', (init && init.method) || (input && input.method) || 'GET', url, res.status, { type: res.headers.get('content-type'), disposition: !!res.headers.get('content-disposition') });
-      if (url.includes('service.svc')) res.clone().json().then(ingest).catch(() => {});
+      const ct = res.headers.get('content-type') || '', len = +res.headers.get('content-length') || 0;
+      if (ct.includes('json') && len < 8e6) res.clone().json().then(j => ingest(j, tagOf(url))).catch(() => {});
     } catch (_) {}
     return res;
   };
@@ -164,10 +183,11 @@
     this.addEventListener('load', () => {
       logReq('xhr', this.__oddMethod, this.__oddUrl, this.status, { type: this.getResponseHeader('content-type'), disposition: !!this.getResponseHeader('content-disposition') });
       try {
-        if (!this.__oddUrl.includes('service.svc')) return;
+        const ct = this.getResponseHeader('content-type') || '';
+        if (!ct.includes('json')) return;
         const body = this.responseType === 'json' ? this.response
           : (this.responseType === '' || this.responseType === 'text') ? JSON.parse(this.responseText) : null;
-        if (body) ingest(body);
+        if (body) ingest(body, tagOf(this.__oddUrl));
       } catch (_) {}
     });
     return xOpen.apply(this, arguments);
@@ -249,7 +269,7 @@
 
   // ---------- 2. panel ----------
 
-  let host, root, listEl, statusEl, pill, open = false, timer = null;
+  let tglRef, host, root, listEl, statusEl, pill, open = false, timer = null;
 
   function build() {
     host = document.createElement('div');
@@ -277,6 +297,10 @@
     statusEl = h('div', { className: 'st' });
     const closeBtn = h('button', { className: 'x', title: 'Close', textContent: '×' });
     const allBtn = h('button', { className: 'all', textContent: 'Save all to folder…' });
+    const toggleBtn = h('button', { className: 'all', textContent: 'Show all loaded files' });
+    toggleBtn.style.marginTop = '6px';
+    toggleBtn.onclick = () => { showAll = !showAll; render(); };
+    tglRef = toggleBtn;
     const diagBtn = h('button', { className: 'all', textContent: 'Copy diagnostics' });
     diagBtn.style.marginTop = '6px';
     const recBtn = h('button', { className: 'all', textContent: 'Record Outlook download (90s)' });
@@ -285,7 +309,7 @@
       h('div', { className: 'hd' }, h('b', { textContent: 'Attachments  v' + VERSION }), closeBtn),
       h('div', { className: 'tip', textContent: 'Drag a file into an open File Explorer window.' }),
       listEl,
-      h('div', { className: 'ft' }, allBtn, diagBtn, recBtn),
+      h('div', { className: 'ft' }, allBtn, toggleBtn, diagBtn, recBtn),
       statusEl);
     card.style.display = 'none';
     root.append(pill, card);
@@ -300,7 +324,7 @@
       setTimeout(() => { recording = false; }, 90000);
     };
     diagBtn.onclick = async () => {
-      const text = JSON.stringify({ version: VERSION, hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: learned(), ownTemplate: svcOwn, tokenHosts: Object.keys(tokensByHost), learnedHost: svcOrigin ? new URL(svcOrigin).host : null, pageHost: location.host, ownCredentials: ownInit && ownInit.credentials, learnErrors, learnedParams: svcQuery ? svcQuery.map(([k, v]) => k + (v ? '=<set>' : '=<empty>')) : null, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
+      const text = JSON.stringify({ version: VERSION, hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: learned(), ownTemplate: svcOwn, known: known.size, onScreen: visibleList().length, harvest, unparsedShapes: [...shapeNotes], tokenHosts: Object.keys(tokensByHost), learnedHost: svcOrigin ? new URL(svcOrigin).host : null, pageHost: location.host, ownCredentials: ownInit && ownInit.credentials, learnErrors, learnedParams: svcQuery ? svcQuery.map(([k, v]) => k + (v ? '=<set>' : '=<empty>')) : null, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
       try { await navigator.clipboard.writeText(text); statusEl.style.color = '#107c10'; statusEl.textContent = 'Diagnostics copied. Paste them into the chat.'; }
       catch (_) { const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'width:100%;height:120px'; card.append(t); t.select(); statusEl.textContent = 'Select all in the box below and copy it.'; }
     };
@@ -308,14 +332,25 @@
     toggle(false);
   }
 
-  // Attachments belonging to the message on screen: names found in page text,
-  // falling back to the most recent batch.
+  // Everything Outlook currently shows (text, aria-labels, tooltips), excluding our own panel.
+  const norm = t => t.toLowerCase().replace(/\s+/g, ' ');
+  function pageText() {
+    if (!document.body) return '';
+    const parts = [];
+    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+      { acceptNode: n => (n === host ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (n.nodeType === 3) parts.push(n.nodeValue);
+      else { const l = n.getAttribute('aria-label'), t = n.getAttribute('title'); if (l) parts.push(l); if (t) parts.push(t); }
+    }
+    return norm(parts.join('\n'));
+  }
+  // Attachments of the message(s) on screen: names that appear in the page. Rescanned on every change.
   function visibleList() {
-    const text = document.body ? document.body.innerText : '';
-    const vis = [...known.values()].filter(a => text.includes(a.name));
-    const list = vis.length ? vis : latestBatch;
-    const seen = new Set();
-    return list.filter(a => !seen.has(a.name) && seen.add(a.name));
+    const all = [...known.values()];
+    if (showAll) return all;
+    const hay = pageText();
+    return all.filter(a => hay.includes(norm(a.name)));
   }
 
   function render() {
@@ -325,8 +360,10 @@
   function renderInner() {
     if (!host) build();
     const list = visibleList();
+    tglRef.textContent = showAll ? `Showing all loaded files (${known.size}). Click to show only this email` : `Show all loaded files (${known.size})`;
     pill.textContent = list.length ? `📎 ${list.length} attachment${list.length === 1 ? '' : 's'} – drag me` : '📎 Attachments: none detected';
     listEl.textContent = '';
+    if (!list.length) { const e = document.createElement('li'); e.style.cssText = 'cursor:default;color:#666;font-size:11px'; e.textContent = known.size ? 'No attachments from the selected email are on screen. Use "Show all loaded files" if you expect some.' : 'No attachments seen yet. If this email has attachments, press Ctrl+Shift+R once so Outlook reloads them.'; listEl.appendChild(e); }
     for (const a of list) {
       const li = document.createElement('li');
       li.draggable = true;
@@ -383,11 +420,14 @@
     if (!learned()) { statusEl.style.color = '#c25e00'; statusEl.textContent = HINT; return; }
     try {
       const dir = await window.showDirectoryPicker({ mode: 'readwrite' });
-      let n = 0;
+      let n = 0; const used = new Set();
       for (const a of list) {
         let blob;
         try { blob = await fetchBlob(a); } catch (err) { throw new Error(`Could not download "${a.name}" (${err.message}).`); }
-        const fh = await dir.getFileHandle(safeName(a.name), { create: true });
+        let nm = safeName(a.name); const dot = nm.lastIndexOf('.'), base = dot > 0 ? nm.slice(0, dot) : nm, ext = dot > 0 ? nm.slice(dot) : '';
+        for (let i = 2; used.has(nm.toLowerCase()); i++) nm = `${base} (${i})${ext}`;
+        used.add(nm.toLowerCase());
+        const fh = await dir.getFileHandle(nm, { create: true });
         const w = await fh.createWritable();
         await w.write(blob);
         await w.close();
@@ -407,4 +447,6 @@
 
   // Re-evaluate when the user opens another message.
   new MutationObserver(schedule).observe(document, { childList: true, subtree: true });
+  let lastHref = location.href;
+  setInterval(() => { if (location.href !== lastHref) { lastHref = location.href; schedule(); } }, 500);
 })();
