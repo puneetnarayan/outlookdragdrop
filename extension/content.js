@@ -27,6 +27,8 @@
   let svcExtra = {};            // owa, scriptVer, clientId, origin ... copied from Outlook's own requests
   const failures = [];          // failed download attempts (status + redacted server text)
   const requests = [];          // log of attachment-related requests (paths/keys only)
+  let recording = false;        // 'Record Outlook download' mode: log everything for a short time
+  let inMine = false;
   const blobs = new Map();      // attachmentId -> blob: URL, prefetched for dragging
 
   // ---------- 1. harvest metadata from Outlook's own calls ----------
@@ -77,29 +79,41 @@
       for (const k of ['owa', 'scriptVer', 'clientId', 'origin']) { const v = u.searchParams.get(k); if (v) svcExtra[k] = v; }
     } catch (_) {}
   }
-  function logReq(kind, method, url, status) {
+  function push(e) { requests.push(e); if (requests.length > 200) requests.shift(); log('request', e); }
+  function logReq(kind, method, url, status, extra) {
     try {
-      if (!RX.test(url)) return;
+      if (!recording && !RX.test(url)) return;
       const u = new URL(url, location.href);
-      const e = { kind, method, path: u.pathname.replace(/[^/]{24,}/g, '<id>'), queryKeys: [...u.searchParams.keys()], status };
-      requests.push(e); if (requests.length > 50) requests.shift();
-      log('request', e);
+      const e = { kind, method, path: u.pathname.replace(/[^/]{24,}/g, '<id>'), queryKeys: [...u.searchParams.keys()], status, ...extra };
+      const act = u.searchParams.get('action'); if (act) e.action = act;
+      push(e);
+    } catch (_) {}
+  }
+  // Links / pop-ups / forms / blob downloads (shape only, no ids).
+  function logNav(kind, href, extra) {
+    try {
+      if (!recording && !RX.test(href)) return;
+      const u = new URL(href, location.href);
+      const http = /^https?:$/.test(u.protocol);
+      push({ kind, scheme: u.protocol, sameOrigin: u.origin === location.origin, path: http ? u.pathname.replace(/[^/]{24,}/g, '<id>') : '', queryKeys: http ? [...u.searchParams.keys()] : [], ...extra });
     } catch (_) {}
   }
 
-  // Catch downloads Outlook starts by link click, window.open, form submit or resource load.
+  // Catch downloads Outlook starts by link click, window.open, form submit, blob links or resource load.
   document.addEventListener('click', e => {
     const a = e.target && e.target.closest && e.target.closest('a[href]');
-    if (a && (RX.test(a.href) || a.hasAttribute('download'))) logReq('link-click', 'GET', a.href, '-');
+    if (a && (recording || RX.test(a.href) || a.hasAttribute('download'))) logNav('link-click', a.href, { downloadAttr: a.hasAttribute('download') });
   }, true);
   const aClick = HTMLAnchorElement.prototype.click;
-  HTMLAnchorElement.prototype.click = function () { if (this.href && RX.test(this.href)) logReq('a.click()', 'GET', this.href, '-'); return aClick.apply(this, arguments); };
+  HTMLAnchorElement.prototype.click = function () { if (this.href) logNav('a.click()', this.href, { downloadAttr: this.hasAttribute('download') }); return aClick.apply(this, arguments); };
   const wOpen = window.open;
-  window.open = function (u) { if (u) logReq('window.open', 'GET', String(u), '-'); return wOpen.apply(this, arguments); };
+  window.open = function (u) { if (u) logNav('window.open', String(u)); return wOpen.apply(this, arguments); };
   const fSubmit = HTMLFormElement.prototype.submit;
-  HTMLFormElement.prototype.submit = function () { logReq('form', String(this.method || 'GET'), this.action || '', '-'); return fSubmit.apply(this, arguments); };
+  HTMLFormElement.prototype.submit = function () { logNav('form', this.action || '', { method: String(this.method || 'GET') }); return fSubmit.apply(this, arguments); };
+  const cou = URL.createObjectURL;
+  URL.createObjectURL = function (o) { if (recording && !inMine) push({ kind: 'createObjectURL', blobType: o && o.type, blobSize: o && o.size }); return cou.apply(this, arguments); };
   try {
-    new PerformanceObserver(l => l.getEntries().forEach(en => { learn(en.name); if (RX.test(en.name)) logReq('resource:' + en.initiatorType, 'GET', en.name, en.responseStatus || '-'); }))
+    new PerformanceObserver(l => l.getEntries().forEach(en => { learn(en.name); if (recording || RX.test(en.name)) logReq('resource:' + en.initiatorType, 'GET', en.name, en.responseStatus || '-'); }))
       .observe({ type: 'resource', buffered: true });
   } catch (_) {}
 
@@ -111,7 +125,7 @@
     const res = await origFetch.apply(this, arguments);
     try {
       const url = typeof input === 'string' ? input : (input && input.url) || '';
-      logReq('fetch', (init && init.method) || (input && input.method) || 'GET', url, res.status);
+      logReq('fetch', (init && init.method) || (input && input.method) || 'GET', url, res.status, { type: res.headers.get('content-type'), disposition: !!res.headers.get('content-disposition') });
       if (url.includes('service.svc')) res.clone().json().then(ingest).catch(() => {});
     } catch (_) {}
     return res;
@@ -124,7 +138,7 @@
     this.__oddMethod = m;
     learn(this.__oddUrl);
     this.addEventListener('load', () => {
-      logReq('xhr', this.__oddMethod, this.__oddUrl, this.status);
+      logReq('xhr', this.__oddMethod, this.__oddUrl, this.status, { type: this.getResponseHeader('content-type'), disposition: !!this.getResponseHeader('content-disposition') });
       try {
         if (!this.__oddUrl.includes('service.svc')) return;
         const body = this.responseType === 'json' ? this.response
@@ -166,7 +180,7 @@
     if (!r.ok || type.includes('text/html')) {
       let body = ''; try { body = (await r.text()).slice(0, 300); } catch (_) {}
       log('download failed', r.status, type, body);
-      failures.push({ status: r.status, type, body: body.replace(/[A-Za-z0-9+\/=_%-]{24,}/g, '<id>'), triedAuth: !!authHeader, triedCanary: !!getCanary() });
+      if (failures.length < 20) failures.push({ status: r.status, type, body: body.replace(/[A-Za-z0-9+\/=_%-]{24,}/g, '<id>'), triedAuth: !!authHeader, triedCanary: !!getCanary() });
       throw new Error(`HTTP ${r.status}`);
     }
     return r.blob();
@@ -176,7 +190,7 @@
   function prefetch(a) {
     if (blobs.has(a.id)) return;
     blobs.set(a.id, null);
-    fetchBlob(a).then(b => { blobs.set(a.id, URL.createObjectURL(b)); log('ready', a.name); })
+    fetchBlob(a).then(b => { inMine = true; try { blobs.set(a.id, URL.createObjectURL(b)); } finally { inMine = false; } log('ready', a.name); })
       .catch(err => { blobs.delete(a.id); log('prefetch failed', a.name, err.message);
         if (statusEl) { statusEl.style.color = '#a4262c'; statusEl.textContent = `Could not fetch "${a.name}" (${err.message}).`; } });
   }
@@ -221,11 +235,13 @@
     const allBtn = h('button', { className: 'all', textContent: 'Save all to folder…' });
     const diagBtn = h('button', { className: 'all', textContent: 'Copy diagnostics' });
     diagBtn.style.marginTop = '6px';
+    const recBtn = h('button', { className: 'all', textContent: 'Record Outlook download (90s)' });
+    recBtn.style.marginTop = '6px';
     const card = h('div', { className: 'card' },
       h('div', { className: 'hd' }, h('b', { textContent: 'Attachments' }), closeBtn),
       h('div', { className: 'tip', textContent: 'Drag a file into an open File Explorer window.' }),
       listEl,
-      h('div', { className: 'ft' }, allBtn, diagBtn),
+      h('div', { className: 'ft' }, allBtn, diagBtn, recBtn),
       statusEl);
     card.style.display = 'none';
     root.append(pill, card);
@@ -233,8 +249,14 @@
     pill.onclick = () => toggle(true);
     closeBtn.onclick = () => toggle(false);
     allBtn.onclick = () => saveAll(visibleList());
+    recBtn.onclick = () => {
+      recording = true; requests.length = 0;
+      statusEl.style.color = '#c25e00';
+      statusEl.textContent = 'Recording for 90s: now use Outlook\'s own Download on one attachment, then click Copy diagnostics.';
+      setTimeout(() => { recording = false; }, 90000);
+    };
     diagBtn.onclick = async () => {
-      const text = JSON.stringify({ version: '0.1.7', hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: !!svcPrefix, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
+      const text = JSON.stringify({ version: '0.1.8', hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: !!svcPrefix, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
       try { await navigator.clipboard.writeText(text); statusEl.style.color = '#107c10'; statusEl.textContent = 'Diagnostics copied. Paste them into the chat.'; }
       catch (_) { const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'width:100%;height:120px'; card.append(t); t.select(); statusEl.textContent = 'Select all in the box below and copy it.'; }
     };
