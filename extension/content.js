@@ -116,22 +116,22 @@
 
   function build() {
     host = document.createElement('div');
-    host.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;';
+    host.style.cssText = 'position:fixed;right:24px;bottom:24px;z-index:2147483647;';
     root = host.attachShadow({ mode: 'open' });
     root.innerHTML = `
       <style>
         *{box-sizing:border-box;font:13px "Segoe UI",system-ui,sans-serif}
-        .pill{background:#0f6cbd;color:#fff;border:0;border-radius:20px;padding:8px 14px;cursor:pointer;box-shadow:0 2px 8px #0004}
+        .pill{background:#ff8c00;color:#fff;border:3px solid #fff;border-radius:32px;padding:16px 28px;font-size:20px;font-weight:700;cursor:pointer;box-shadow:0 4px 16px #0007}.pill *{font-size:20px}
         .card{width:300px;background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px #0005;overflow:hidden}
-        .hd{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;background:#0f6cbd;color:#fff}
+        .hd{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#ff8c00;color:#fff;font-size:16px}
         .hd button{background:none;border:0;color:#fff;cursor:pointer;font-size:16px}
         ul{list-style:none;margin:0;padding:6px;max-height:240px;overflow:auto}
         li{padding:7px 8px;border-radius:5px;cursor:grab;display:flex;gap:6px;align-items:center;user-select:none}
-        li:hover{background:#e8f1fb}
+        li:hover{background:#fff1e0}
         li span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
         li small{color:#666}
         .ft{padding:8px;border-top:1px solid #ddd}
-        .ft button{width:100%;padding:7px;border:1px solid #0f6cbd;background:#fff;color:#0f6cbd;border-radius:5px;cursor:pointer}
+        .ft button{width:100%;padding:9px;border:2px solid #ff8c00;background:#fff;color:#c25e00;font-weight:600;border-radius:5px;cursor:pointer}
         .st{padding:0 10px 8px;color:#a4262c;font-size:12px}
         .tip{padding:6px 12px;color:#555;font-size:12px}
       </style>
@@ -169,8 +169,7 @@
     timer = null;
     if (!host) build();
     const list = visibleList();
-    host.style.display = list.length ? '' : 'none';
-    pill.textContent = `📎 ${list.length} attachment${list.length === 1 ? '' : 's'}`;
+    pill.textContent = list.length ? `📎 ${list.length} attachment${list.length === 1 ? '' : 's'} – drag me` : '📎 Attachments: none detected';
     listEl.textContent = '';
     for (const a of list) {
       const li = document.createElement('li');
@@ -182,6 +181,9 @@
       listEl.appendChild(li);
     }
   }
+  // Show the pill as soon as the page loads, even before anything is detected.
+  function init() { if (document.documentElement) render(); else setTimeout(init, 50); }
+  init();
   function schedule() { if (!timer) timer = setTimeout(render, 400); }
 
   // ---------- 3. make Outlook's own attachment cards draggable ----------
