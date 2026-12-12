@@ -23,6 +23,7 @@
   let latestBatch = [];         // attachments from the most recent response
   let canary = null;            // X-OWA-CANARY value, if we can find one
   let authHeader = null;        // "Bearer …" copied from Outlook's own calls (kept in memory only, never logged)
+  const failures = [];          // failed download attempts (status + redacted server text)
   const requests = [];          // log of attachment-related requests (paths/keys only)
   const blobs = new Map();      // attachmentId -> blob: URL, prefetched for dragging
 
@@ -148,6 +149,7 @@
     if (!r.ok || type.includes('text/html')) {
       let body = ''; try { body = (await r.text()).slice(0, 300); } catch (_) {}
       log('download failed', r.status, type, body);
+      failures.push({ status: r.status, type, body: body.replace(/[A-Za-z0-9+\/=_%-]{24,}/g, '<id>'), triedAuth: !!authHeader, triedCanary: !!getCanary() });
       throw new Error(`HTTP ${r.status}`);
     }
     return r.blob();
@@ -200,11 +202,13 @@
     statusEl = h('div', { className: 'st' });
     const closeBtn = h('button', { className: 'x', title: 'Close', textContent: '×' });
     const allBtn = h('button', { className: 'all', textContent: 'Save all to folder…' });
+    const diagBtn = h('button', { className: 'all', textContent: 'Copy diagnostics' });
+    diagBtn.style.marginTop = '6px';
     const card = h('div', { className: 'card' },
       h('div', { className: 'hd' }, h('b', { textContent: 'Attachments' }), closeBtn),
       h('div', { className: 'tip', textContent: 'Drag a file into an open File Explorer window.' }),
       listEl,
-      h('div', { className: 'ft' }, allBtn),
+      h('div', { className: 'ft' }, allBtn, diagBtn),
       statusEl);
     card.style.display = 'none';
     root.append(pill, card);
@@ -212,6 +216,11 @@
     pill.onclick = () => toggle(true);
     closeBtn.onclick = () => toggle(false);
     allBtn.onclick = () => saveAll(visibleList());
+    diagBtn.onclick = async () => {
+      const text = JSON.stringify({ version: '0.1.6', hasToken: !!authHeader, hasCanary: !!getCanary(), requests, failures }, null, 2);
+      try { await navigator.clipboard.writeText(text); statusEl.style.color = '#107c10'; statusEl.textContent = 'Diagnostics copied. Paste them into the chat.'; }
+      catch (_) { const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'width:100%;height:120px'; card.append(t); t.select(); statusEl.textContent = 'Select all in the box below and copy it.'; }
+    };
     document.documentElement.appendChild(host);
     toggle(false);
   }
@@ -307,7 +316,7 @@
   }
 
   // Debug helpers for testing in the console.
-  window.__odd = { requests, get hasToken() { return !!authHeader; }, known, get latest() { return latestBatch; }, getCanary, attachmentUrl, ingest };
+  window.__odd = { failures, requests, get hasToken() { return !!authHeader; }, known, get latest() { return latestBatch; }, getCanary, attachmentUrl, ingest };
 
   // Re-evaluate when the user opens another message.
   new MutationObserver(schedule).observe(document, { childList: true, subtree: true });
