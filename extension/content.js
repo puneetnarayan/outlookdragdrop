@@ -61,15 +61,32 @@
     const c = readHeader(headers, 'x-owa-canary'); if (c) canary = c;
     const t = readHeader(headers, 'authorization'); if (t && /^bearer /i.test(t)) authHeader = t;
   }
+  const RX = /attachment|download|getfile|service\.svc\/s\//i;
   function logReq(kind, method, url, status) {
     try {
-      if (!/attachment|download|getfile/i.test(url)) return;
+      if (!RX.test(url)) return;
       const u = new URL(url, location.href);
       const e = { kind, method, path: u.pathname.replace(/[^/]{24,}/g, '<id>'), queryKeys: [...u.searchParams.keys()], status };
       requests.push(e); if (requests.length > 50) requests.shift();
       log('request', e);
     } catch (_) {}
   }
+
+  // Catch downloads Outlook starts by link click, window.open, form submit or resource load.
+  document.addEventListener('click', e => {
+    const a = e.target && e.target.closest && e.target.closest('a[href]');
+    if (a && (RX.test(a.href) || a.hasAttribute('download'))) logReq('link-click', 'GET', a.href, '-');
+  }, true);
+  const aClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () { if (this.href && RX.test(this.href)) logReq('a.click()', 'GET', this.href, '-'); return aClick.apply(this, arguments); };
+  const wOpen = window.open;
+  window.open = function (u) { if (u) logReq('window.open', 'GET', String(u), '-'); return wOpen.apply(this, arguments); };
+  const fSubmit = HTMLFormElement.prototype.submit;
+  HTMLFormElement.prototype.submit = function () { logReq('form', String(this.method || 'GET'), this.action || '', '-'); return fSubmit.apply(this, arguments); };
+  try {
+    new PerformanceObserver(l => l.getEntries().forEach(en => { if (RX.test(en.name)) logReq('resource:' + en.initiatorType, 'GET', en.name, en.responseStatus || '-'); }))
+      .observe({ type: 'resource', buffered: true });
+  } catch (_) {}
 
   const origFetch = window.fetch;
   window.fetch = async function (input, init) {
@@ -128,7 +145,11 @@
     const c = getCanary(); if (c) headers['X-OWA-CANARY'] = c;
     const r = await origFetch.call(window, attachmentUrl(a), { credentials: 'include', headers });
     const type = r.headers.get('content-type') || '';
-    if (!r.ok || type.includes('text/html')) throw new Error(`HTTP ${r.status}`);
+    if (!r.ok || type.includes('text/html')) {
+      let body = ''; try { body = (await r.text()).slice(0, 300); } catch (_) {}
+      log('download failed', r.status, type, body);
+      throw new Error(`HTTP ${r.status}`);
+    }
     return r.blob();
   }
 
