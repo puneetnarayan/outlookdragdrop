@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.1.17';
+  const VERSION = '0.1.18';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -295,6 +295,10 @@
         const dateText = fmtDate(m.ReceivedDateTime);
         groups.push({ dateText, sender, label: (dateText || 'Date not detected') + (sender ? ' · ' + sender : ''), items, t: Date.parse(m.ReceivedDateTime) || 0 });
       }
+      // The same message can sit in Inbox and Sent Items (e.g. mail to yourself): keep one copy per sender+time+file set.
+      const seen = new Set();
+      const uniq = groups.filter(g => { const sig = g.sender + '|' + g.dateText + '|' + g.items.map(i => i.name + ':' + i.size).sort().join(','); if (seen.has(sig)) return false; seen.add(sig); return true; });
+      groups.length = 0; groups.push(...uniq);
       restState.key = key; restState.at = Date.now();
       restState.groups = groups;
       restState.summary = { messages: msgs.length, groupsWithFiles: groups.length, files: groups.reduce((n, g) => n + g.items.length, 0) };
@@ -394,18 +398,18 @@
     root.append(h('style', { textContent: `
         *{box-sizing:border-box;font:13px "Segoe UI",system-ui,sans-serif}
         .pill{background:#ff8c00;color:#fff;border:2px solid #fff;border-radius:16px;padding:8px 14px;font-size:10px;font-weight:700;cursor:pointer;box-shadow:0 2px 8px #0007}
-        .card{width:340px;background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px #0005;overflow:hidden}
+        .card{min-width:340px;width:max-content;max-width:calc(100vw - 48px);background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px #0005;overflow:hidden}
         .hd{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#ff8c00;color:#fff;font-size:16px}
         .hd button{background:none;border:0;color:#fff;cursor:pointer;font-size:16px}
         ul{list-style:none;margin:0;padding:6px;max-height:300px;overflow:auto}
         li{padding:5px 8px;border-radius:5px;cursor:grab;display:flex;gap:6px;align-items:flex-start;user-select:none}
         li:hover{background:#fff1e0}
-        li span{flex:1;white-space:normal;overflow-wrap:anywhere;word-break:break-word;font-size:11px;line-height:1.3}
+        li span{flex:1;white-space:nowrap;font-size:11px;line-height:1.3}
         li small{color:#666;font-size:10px;white-space:nowrap;margin-top:1px}
         li.sep{cursor:default;align-items:center;gap:6px;padding:8px 2px 2px;color:#c25e00}
         li.sep:hover{background:none}
         li.sep .line{flex:1;height:1px;background:#f0b070;min-width:8px}
-        li.sep span{flex:none;max-width:68%;text-align:center;font-size:10px;font-weight:700;line-height:1.25}
+        li.sep span{flex:none;white-space:nowrap;text-align:center;font-size:10px;font-weight:700;line-height:1.25}
         li.sep button{flex:none;font-size:10px;padding:2px 7px;border:1px solid #ff8c00;background:#fff;color:#c25e00;border-radius:4px;cursor:pointer}
         .ft{padding:8px;border-top:1px solid #ddd}
         .ft button{width:100%;padding:9px;border:2px solid #ff8c00;background:#fff;color:#c25e00;font-weight:600;border-radius:5px;cursor:pointer}
