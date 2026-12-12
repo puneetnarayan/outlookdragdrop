@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.1.16';
+  const VERSION = '0.1.17';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -177,6 +177,10 @@
     return res;
   };
 
+  // getAllResponseHeaders lists only headers the page may read, so no "unsafe header" console error on cross-origin XHR.
+  function xhrHeader(x, name) {
+    try { const m = new RegExp('^' + name + ':\\s*(.*)$', 'im').exec(x.getAllResponseHeaders() || ''); return m ? m[1].trim() : ''; } catch (_) { return ''; }
+  }
   const xOpen = XMLHttpRequest.prototype.open;
   const xSetHeader = XMLHttpRequest.prototype.setRequestHeader;
   XMLHttpRequest.prototype.open = function (m, url) {
@@ -185,9 +189,9 @@
     learn(this.__oddUrl);
     noteThumb(this.__oddUrl);
     this.addEventListener('load', () => {
-      logReq('xhr', this.__oddMethod, this.__oddUrl, this.status, { type: this.getResponseHeader('content-type'), disposition: !!this.getResponseHeader('content-disposition') });
+      logReq('xhr', this.__oddMethod, this.__oddUrl, this.status, { type: xhrHeader(this, 'content-type'), disposition: !!xhrHeader(this, 'content-disposition') });
       try {
-        const ct = this.getResponseHeader('content-type') || '';
+        const ct = xhrHeader(this, 'content-type') || '';
         if (!ct.includes('json')) return;
         const body = this.responseType === 'json' ? this.response
           : (this.responseType === '' || this.responseType === 'text') ? JSON.parse(this.responseText) : null;
@@ -238,6 +242,7 @@
   }
 
   async function fetchBlob(a) {
+    if (a.rest) return fetchRestBlob(a);
     const r = await requestAttachment(a);
     const type = r.headers.get('content-type') || '';
     if (!r.ok || type.includes('text/html')) {
@@ -247,6 +252,62 @@
       if (failures.length < 20) failures.push({ status: r.status, type, body: body.replace(/[A-Za-z0-9+\/=_%-]{24,}/g, '<id>'), wwwAuthenticate: wa, triedAuth: !!tokenFor(), tokenFromAttachmentsHost: !!(svcOrigin && tokensByHost[hostOf(svcOrigin)]), triedCanary: !!getCanary() });
       throw new Error(`HTTP ${r.status}`);
     }
+    return r.blob();
+  }
+
+
+  // ---- REST discovery: ask Outlook's own mail API for the selected conversation (exact dates, senders, all file types) ----
+  const restState = { key: null, groups: null, at: 0, busy: false, failAt: 0, steps: [], summary: null };
+  const restTok = () => tokensByHost[location.host] || null;
+  const ready = a => (a.rest ? !!restTok() : learned());
+  const convKey = () => { const m = location.pathname.match(/\/id\/([^/?#]+)/); if (!m) return null; try { return decodeURIComponent(m[1]); } catch (_) { return m[1]; } };
+  async function restGet(path, step, raw) {
+    const r = await origFetch.call(window, location.origin + '/api/v2.0' + path, { headers: { Authorization: restTok(), Accept: raw ? '*/*' : 'application/json', Prefer: 'IdType="ImmutableId"' } });
+    if (step) restState.steps.push({ step, status: r.status });
+    return r;
+  }
+  const pad2 = n => String(n).padStart(2, '0');
+  const fmtDate = iso => { const d = new Date(iso); if (isNaN(d)) return ''; return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' + d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
+  async function refreshRest() {
+    const key = convKey();
+    if (!key || !restTok() || restState.busy) return;
+    const now = Date.now();
+    if (restState.key === key && restState.groups && now - restState.at < 60000) return;
+    if (restState.key === key && !restState.groups && now - restState.failAt < 20000) return;
+    restState.busy = true; restState.steps = [];
+    try {
+      const sel = '$select=Id,ConversationId,From,ReceivedDateTime,HasAttachments';
+      let msgs = [];
+      const byConv = async cid => { const r = await restGet(`/me/messages?$filter=${encodeURIComponent("ConversationId eq '" + cid.replace(/'/g, "''") + "'")}&${sel}&$top=100`, 'list-by-conversation'); if (!r.ok) return []; return (await r.json()).value || []; };
+      msgs = await byConv(key);
+      if (!msgs.length) {
+        const r = await restGet(`/me/messages/${encodeURIComponent(key)}?${sel}`, 'get-message');
+        if (r.ok) { const m = await r.json(); msgs = m.ConversationId ? await byConv(m.ConversationId) : []; if (!msgs.length) msgs = [m]; }
+      }
+      const groups = [];
+      for (const m of msgs) {
+        if (!m.HasAttachments) continue;
+        const r = await restGet(`/me/messages/${encodeURIComponent(m.Id)}/attachments?$select=Id,Name,ContentType,Size,IsInline&$top=100`, 'attachments');
+        if (!r.ok) continue;
+        const items = ((await r.json()).value || []).filter(x => !x.IsInline && x.Name).map(x => ({ id: 'rest:' + m.Id + ':' + x.Id, name: x.Name, contentType: x.ContentType || '', size: x.Size || 0, rest: { mid: m.Id, aid: x.Id } }));
+        if (!items.length) continue;
+        const sender = ((m.From && m.From.EmailAddress && (m.From.EmailAddress.Name || m.From.EmailAddress.Address)) || '').slice(0, 60);
+        const dateText = fmtDate(m.ReceivedDateTime);
+        groups.push({ dateText, sender, label: (dateText || 'Date not detected') + (sender ? ' · ' + sender : ''), items, t: Date.parse(m.ReceivedDateTime) || 0 });
+      }
+      restState.key = key; restState.at = Date.now();
+      restState.groups = groups;
+      restState.summary = { messages: msgs.length, groupsWithFiles: groups.length, files: groups.reduce((n, g) => n + g.items.length, 0) };
+      if (!msgs.length) { restState.groups = null; restState.failAt = Date.now(); }
+    } catch (e) {
+      restState.key = key; restState.groups = null; restState.failAt = Date.now(); restState.steps.push({ step: 'error', status: String(e && e.message || e).slice(0, 80) });
+    } finally { restState.busy = false; schedule(); }
+  }
+  async function fetchRestBlob(a) {
+    const path = `/me/messages/${encodeURIComponent(a.rest.mid)}/attachments/${encodeURIComponent(a.rest.aid)}/$value`;
+    let r = await restGet(path, null, true);
+    if (r.status === 401) { await new Promise(res => setTimeout(res, 1500)); r = await restGet(path, null, true); }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.blob();
   }
 
@@ -298,7 +359,7 @@
   const failedAt = new Map();
   function prefetch(a) {
     if (blobs.has(a.id)) return;
-    if (!learned()) { if (statusEl) { statusEl.style.color = '#c25e00'; statusEl.textContent = HINT; } return; }
+    if (!ready(a)) { if (statusEl) { statusEl.style.color = '#c25e00'; statusEl.textContent = HINT; } return; }
     if (Date.now() - (failedAt.get(a.id) || 0) < 30000) return;   // don't hammer the server after a failure
     blobs.set(a.id, null);
     fetchBlob(a).then(b => { inMine = true; try { blobs.set(a.id, URL.createObjectURL(b)); } finally { inMine = false; } log('ready', a.name); })
@@ -310,7 +371,7 @@
     const url = blobs.get(a.id);
     if (!url) {                       // never hand Chrome a direct URL: a failed one would be saved as a broken file
       e.preventDefault();
-      if (statusEl) { statusEl.style.color = '#c25e00'; statusEl.textContent = learned() ? 'File not ready yet: hover the row for a second, then drag.' : HINT; }
+      if (statusEl) { statusEl.style.color = '#c25e00'; statusEl.textContent = ready(a) ? 'File not ready yet: hover the row for a second, then drag.' : HINT; }
       log('drag cancelled (not prefetched)', a.name);
       return;
     }
@@ -323,7 +384,7 @@
 
   // ---------- 2. panel ----------
 
-  let tglRef, host, root, listEl, statusEl, pill, open = false, timer = null;
+  let tipEl, tglRef, host, root, listEl, statusEl, pill, open = false, timer = null;
 
   function build() {
     host = document.createElement('div');
@@ -366,7 +427,7 @@
     recBtn.style.marginTop = '6px';
     const card = h('div', { className: 'card' },
       h('div', { className: 'hd' }, h('b', { textContent: 'Attachments  v' + VERSION }), closeBtn),
-      h('div', { className: 'tip', textContent: 'Drag a file into an open File Explorer window.' }),
+      (tipEl = h('div', { className: 'tip', textContent: 'Drag a file into an open File Explorer window.' })),
       listEl,
       h('div', { className: 'ft' }, allBtn, toggleBtn, diagBtn, recBtn),
       statusEl);
@@ -383,7 +444,7 @@
       setTimeout(() => { recording = false; }, 90000);
     };
     diagBtn.onclick = async () => {
-      const text = JSON.stringify({ version: VERSION, hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: learned(), ownTemplate: svcOwn, known: known.size, probe: probeStats, onScreen: buildGroups().total, groups: buildGroups().groups.map(g => ({ dateDetected: !!g.dateText, senderDetected: !!g.sender, files: g.items.length })), dateLikeTexts: buildGroups().pieces.filter(x => !x.attr && x.v.length < 40 && /\d{1,2}:\d{2}/.test(x.v)).slice(0, 8).map(x => x.v), harvest, unparsedShapes: [...shapeNotes], tokenHosts: Object.keys(tokensByHost), learnedHost: svcOrigin ? new URL(svcOrigin).host : null, pageHost: location.host, ownCredentials: ownInit && ownInit.credentials, learnErrors, learnedParams: svcQuery ? svcQuery.map(([k, v]) => k + (v ? '=<set>' : '=<empty>')) : null, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
+      const text = JSON.stringify({ version: VERSION, hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: learned(), ownTemplate: svcOwn, known: known.size, probe: probeStats, onScreen: buildGroups().total, groups: buildGroups().groups.map(g => ({ dateDetected: !!g.dateText, senderDetected: !!g.sender, files: g.items.length })), dateLikeTexts: buildGroups().pieces.filter(x => !x.attr && x.v.length < 40 && /\d{1,2}:\d{2}/.test(x.v)).slice(0, 8).map(x => x.v), datePieces: buildGroups().pieces.filter(x => x.v.length < 70 && /\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}/.test(x.v)).slice(0, 8).map(x => (x.attr ? '[attr] ' : '') + x.v), source: buildGroups().source, rest: { tokenForPageHost: !!restTok(), urlIdPresent: !!convKey(), steps: restState.steps, summary: restState.summary },  harvest, unparsedShapes: [...shapeNotes], tokenHosts: Object.keys(tokensByHost), learnedHost: svcOrigin ? new URL(svcOrigin).host : null, pageHost: location.host, ownCredentials: ownInit && ownInit.credentials, learnErrors, learnedParams: svcQuery ? svcQuery.map(([k, v]) => k + (v ? '=<set>' : '=<empty>')) : null, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
       try { await navigator.clipboard.writeText(text); statusEl.style.color = '#107c10'; statusEl.textContent = 'Diagnostics copied. Paste them into the chat.'; }
       catch (_) { const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'width:100%;height:120px'; card.append(t); t.select(); statusEl.textContent = 'Select all in the box below and copy it.'; }
     };
@@ -398,15 +459,21 @@
     /^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+)?\d{1,2}\/\d{1,2}\/\d{2,4},?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]m)?$/i,
     /^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+)?\d{1,2}\s+[a-z]{3,9}\.?\s+\d{4},?\s+\d{1,2}:\d{2}(?:\s?[ap]m)?$/i,
   ];
-  const isDateText = v => v.length < 45 && DATE_RES.some(re => re.test(v));
+  const clean = t => t.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/[\u00A0\u202F]/g, ' ').trim();
+  const ISO_DT = /\d{4}-\d{2}-\d{2}[ t]+\d{1,2}:\d{2}/i;
+  const isDateText = v => (v.length < 45 && DATE_RES.some(re => re.test(v))) || (v.length < 70 && ISO_DT.test(v) && !/repl|forward|sent|received|edit|modif|draft/i.test(v));
   function scanPieces() {
     const pieces = [];
     if (!document.body) return pieces;
     const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-      { acceptNode: n => (n === host ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
+      { acceptNode: n => {
+        if (n === host) return NodeFilter.FILTER_REJECT;
+        if (n.nodeType === 1) { try { if (getComputedStyle(n).display === 'none') return NodeFilter.FILTER_REJECT; } catch (_) {} }   // hidden (e.g. previous conversation kept by Outlook)
+        return NodeFilter.FILTER_ACCEPT;
+      } });
     for (let n = w.nextNode(); n; n = w.nextNode()) {
-      if (n.nodeType === 3) { const v = n.nodeValue.trim(); if (v) pieces.push({ n, v, nv: norm(v) }); }
-      else for (const k of ['aria-label', 'title']) { const v = (n.getAttribute(k) || '').trim(); if (v) pieces.push({ n, v, nv: norm(v), attr: true }); }
+      if (n.nodeType === 3) { const v = clean(n.nodeValue); if (v) pieces.push({ n, v, nv: norm(v) }); }
+      else for (const k of ['aria-label', 'title']) { const v = clean(n.getAttribute(k) || ''); if (v) pieces.push({ n, v, nv: norm(v), attr: true }); }
     }
     return pieces;
   }
@@ -453,6 +520,13 @@
   // A file belongs to the nearest timestamp that precedes it on the page (the message header).
   function buildGroups() {
     const pieces = scanPieces();
+    if (!showAll && restState.groups && restState.key === convKey()) {
+      const gs = restState.groups.slice().sort((x, y) => x.t - y.t);
+      const dts = pieces.filter(p => !p.attr && isDateText(p.v)).map(p => Date.parse(p.v.replace(/^[a-z]+,?\s+/i, '').replace(' ', 'T'))).filter(t => !isNaN(t));
+      const asc = dts.length >= 2 && dts[0] < dts[dts.length - 1];
+      if (!asc) gs.reverse();
+      return { groups: gs, total: gs.reduce((n, g) => n + g.items.length, 0), pieces, source: 'rest' };
+    }
     const hay = norm(pieces.map(x => x.v).join('\n'));
     const list = pickVisible(hay);
     const byName = new Map();
@@ -462,7 +536,7 @@
     const near = (a, b) => { for (let i = 0, x = a; i < 5 && x; i++, x = x.parentElement) if (x.contains(b)) return true; return false; };
     const occ = new Map(); let cur = null, seq = 0;
     for (const pc of pieces) {
-      if (!pc.attr && isDateText(pc.v)) { cur = pc; continue; }
+      if (isDateText(pc.v)) { cur = pc; continue; }
       if (pc.v.length > 300) continue;
       for (const [k, arr] of byName) {
         if (!pc.nv.includes(k) || !nameIn(pc.nv, arr[0].name)) continue;
@@ -488,7 +562,7 @@
       if (!g.items.some(i => i.id === x.a.id)) { g.items.push(x.a); total++; }
     }
     if (unknown) order.push(unknown);
-    return { groups: order, total, pieces };
+    return { groups: order, total, pieces, source: 'page' };
   }
 
   function render() {
@@ -497,7 +571,8 @@
   }
   function renderInner() {
     if (!host) build();
-    const { groups, total } = buildGroups();
+    const { groups, total, source } = buildGroups();
+    tipEl.textContent = 'Drag a file into an open File Explorer window. Source: ' + (source === 'rest' ? 'Outlook mail service' : 'page scan');
     tglRef.textContent = showAll ? `Showing all loaded files (${known.size}). Click to show only this email` : `Show all loaded files (${known.size})`;
     pill.textContent = total ? `📎 ${total} attachment${total === 1 ? '' : 's'} – drag me` : '📎 Attachments: none detected';
     listEl.textContent = '';
@@ -583,7 +658,7 @@
   async function runSave(items, makeDirs) {
     statusEl.textContent = '';
     if (!items.length) return;
-    if (!learned()) { statusEl.style.color = '#c25e00'; statusEl.textContent = HINT; return; }
+    if (!items.every(ready)) { statusEl.style.color = '#c25e00'; statusEl.textContent = HINT; return; }
     try {
       const dir = await window.showDirectoryPicker({ mode: 'readwrite' });
       let n = 0;
@@ -609,5 +684,5 @@
   // Re-evaluate when the user opens another message.
   new MutationObserver(schedule).observe(document, { childList: true, subtree: true });
   let lastHref = location.href;
-  setInterval(() => { if (location.href !== lastHref) { lastHref = location.href; epoch = Date.now(); schedule(); } }, 300);
+  setInterval(() => { if (location.href !== lastHref) { lastHref = location.href; epoch = Date.now(); schedule(); } refreshRest(); }, 300);
 })();
