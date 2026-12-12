@@ -1,6 +1,6 @@
 # Outlook Attachment Drag & Drop (Chrome / Edge)
 
-Drag attachments from Outlook on the web (`outlook.office.com`) straight into a File Explorer window.
+Drag attachments from Outlook on the web (`outlook.office.com` and `outlook.cloud.microsoft`) straight into a File Explorer window.
 
 ## Install (dev)
 1. Chrome/Edge → `chrome://extensions` / `edge://extensions` → enable **Developer mode**.
