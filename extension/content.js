@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.1.15';
+  const VERSION = '0.1.16';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -341,6 +341,11 @@
         li:hover{background:#fff1e0}
         li span{flex:1;white-space:normal;overflow-wrap:anywhere;word-break:break-word;font-size:11px;line-height:1.3}
         li small{color:#666;font-size:10px;white-space:nowrap;margin-top:1px}
+        li.sep{cursor:default;align-items:center;gap:6px;padding:8px 2px 2px;color:#c25e00}
+        li.sep:hover{background:none}
+        li.sep .line{flex:1;height:1px;background:#f0b070;min-width:8px}
+        li.sep span{flex:none;max-width:68%;text-align:center;font-size:10px;font-weight:700;line-height:1.25}
+        li.sep button{flex:none;font-size:10px;padding:2px 7px;border:1px solid #ff8c00;background:#fff;color:#c25e00;border-radius:4px;cursor:pointer}
         .ft{padding:8px;border-top:1px solid #ddd}
         .ft button{width:100%;padding:9px;border:2px solid #ff8c00;background:#fff;color:#c25e00;font-weight:600;border-radius:5px;cursor:pointer}
         .st{padding:0 10px 8px;color:#a4262c;font-size:12px}
@@ -350,7 +355,7 @@
     listEl = h('ul');
     statusEl = h('div', { className: 'st' });
     const closeBtn = h('button', { className: 'x', title: 'Close', textContent: '×' });
-    const allBtn = h('button', { className: 'all', textContent: 'Save all to folder…' });
+    const allBtn = h('button', { className: 'all', textContent: 'Save all (a sub-folder per message)…' });
     const toggleBtn = h('button', { className: 'all', textContent: 'Show all loaded files' });
     toggleBtn.style.marginTop = '6px';
     toggleBtn.onclick = () => { showAll = !showAll; render(); };
@@ -370,7 +375,7 @@
     const toggle = v => { open = v; card.style.display = v ? '' : 'none'; pill.style.display = v ? 'none' : ''; };
     pill.onclick = () => toggle(true);
     closeBtn.onclick = () => toggle(false);
-    allBtn.onclick = () => saveAll(visibleList());
+    allBtn.onclick = () => saveAll(buildGroups().groups);
     recBtn.onclick = () => {
       recording = true; requests.length = 0;
       statusEl.style.color = '#c25e00';
@@ -378,7 +383,7 @@
       setTimeout(() => { recording = false; }, 90000);
     };
     diagBtn.onclick = async () => {
-      const text = JSON.stringify({ version: VERSION, hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: learned(), ownTemplate: svcOwn, known: known.size, probe: probeStats, onScreen: visibleList().length, harvest, unparsedShapes: [...shapeNotes], tokenHosts: Object.keys(tokensByHost), learnedHost: svcOrigin ? new URL(svcOrigin).host : null, pageHost: location.host, ownCredentials: ownInit && ownInit.credentials, learnErrors, learnedParams: svcQuery ? svcQuery.map(([k, v]) => k + (v ? '=<set>' : '=<empty>')) : null, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
+      const text = JSON.stringify({ version: VERSION, hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: learned(), ownTemplate: svcOwn, known: known.size, probe: probeStats, onScreen: buildGroups().total, groups: buildGroups().groups.map(g => ({ dateDetected: !!g.dateText, senderDetected: !!g.sender, files: g.items.length })), dateLikeTexts: buildGroups().pieces.filter(x => !x.attr && x.v.length < 40 && /\d{1,2}:\d{2}/.test(x.v)).slice(0, 8).map(x => x.v), harvest, unparsedShapes: [...shapeNotes], tokenHosts: Object.keys(tokensByHost), learnedHost: svcOrigin ? new URL(svcOrigin).host : null, pageHost: location.host, ownCredentials: ownInit && ownInit.credentials, learnErrors, learnedParams: svcQuery ? svcQuery.map(([k, v]) => k + (v ? '=<set>' : '=<empty>')) : null, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
       try { await navigator.clipboard.writeText(text); statusEl.style.color = '#107c10'; statusEl.textContent = 'Diagnostics copied. Paste them into the chat.'; }
       catch (_) { const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'width:100%;height:120px'; card.append(t); t.select(); statusEl.textContent = 'Select all in the box below and copy it.'; }
     };
@@ -386,18 +391,24 @@
     toggle(false);
   }
 
-  // Everything Outlook currently shows (text, aria-labels, tooltips), excluding our own panel.
+  // Everything Outlook currently shows (text + labels), in document order, excluding our own panel.
   const norm = t => t.toLowerCase().replace(/\s+/g, ' ');
-  function pageText() {
-    if (!document.body) return '';
-    const parts = [];
+  const DATE_RES = [
+    /^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+)?\d{4}-\d{2}-\d{2}[ t]+\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]m)?$/i,
+    /^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+)?\d{1,2}\/\d{1,2}\/\d{2,4},?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]m)?$/i,
+    /^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+)?\d{1,2}\s+[a-z]{3,9}\.?\s+\d{4},?\s+\d{1,2}:\d{2}(?:\s?[ap]m)?$/i,
+  ];
+  const isDateText = v => v.length < 45 && DATE_RES.some(re => re.test(v));
+  function scanPieces() {
+    const pieces = [];
+    if (!document.body) return pieces;
     const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
       { acceptNode: n => (n === host ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
     for (let n = w.nextNode(); n; n = w.nextNode()) {
-      if (n.nodeType === 3) parts.push(n.nodeValue);
-      else { const l = n.getAttribute('aria-label'), t = n.getAttribute('title'); if (l) parts.push(l); if (t) parts.push(t); }
+      if (n.nodeType === 3) { const v = n.nodeValue.trim(); if (v) pieces.push({ n, v, nv: norm(v) }); }
+      else for (const k of ['aria-label', 'title']) { const v = (n.getAttribute(k) || '').trim(); if (v) pieces.push({ n, v, nv: norm(v), attr: true }); }
     }
-    return norm(parts.join('\n'));
+    return pieces;
   }
   // Whole-name match: "1.docx" must not match inside "11.docx" or "a-1.docx".
   const reCache = new Map();
@@ -406,12 +417,11 @@
     if (!re) { re = new RegExp('(?<![\\w.\\-])' + norm(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w\\-]|\\.\\w)'); reCache.set(name, re); }
     return re.test(hay);
   }
-  // Attachments of the message(s) on screen. Rescanned on every change.
-  // When several files share a name (e.g. "1.docx" in two emails), prefer those whose card Outlook rendered since the email changed.
-  function visibleList() {
+  // Attachments of the message(s) on screen. When several files share a name (e.g. "1.docx" in two emails),
+  // prefer those whose card Outlook rendered since the email changed.
+  function pickVisible(hay) {
     const all = [...known.values()];
     if (showAll) return all;
-    const hay = pageText();
     const byName = all.filter(a => nameIn(hay, a.name));
     const groups = new Map();
     byName.forEach(a => { const k = a.name.toLowerCase(); (groups.get(k) || groups.set(k, []).get(k)).push(a); });
@@ -422,6 +432,64 @@
     }
     return out;
   }
+  // The sender name sitting in the same header as a message's timestamp (heuristic).
+  function senderFor(dateNode) {
+    let el = dateNode.parentElement;
+    for (let i = 0; i < 8 && el; i++, el = el.parentElement) {
+      const t = el.textContent || '';
+      if (t.length > 4000) break;
+      if (!/(?:to|cc|from)\s*:/i.test(t)) continue;
+      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        const v = n.nodeValue.trim();
+        if (v.length < 3 || isDateText(v) || /^(to|cc|bcc|from)\s*:?$/i.test(v) || /^[A-Z]{1,3}$/.test(v) || /^[\W\d]+$/.test(v)) continue;
+        return v.slice(0, 60);
+      }
+      break;
+    }
+    return '';
+  }
+  // Group the on-screen attachments by the message they belong to, in the order Outlook shows them.
+  // A file belongs to the nearest timestamp that precedes it on the page (the message header).
+  function buildGroups() {
+    const pieces = scanPieces();
+    const hay = norm(pieces.map(x => x.v).join('\n'));
+    const list = pickVisible(hay);
+    const byName = new Map();
+    list.forEach(a => { const k = a.name.toLowerCase(); (byName.get(k) || byName.set(k, []).get(k)).push(a); });
+    byName.forEach(arr => arr.sort((x, y) => (seenAt.get(x.id) || 0) - (seenAt.get(y.id) || 0)));
+    const el = pc => (pc.n.nodeType === 3 ? pc.n.parentElement : pc.n);
+    const near = (a, b) => { for (let i = 0, x = a; i < 5 && x; i++, x = x.parentElement) if (x.contains(b)) return true; return false; };
+    const occ = new Map(); let cur = null, seq = 0;
+    for (const pc of pieces) {
+      if (!pc.attr && isDateText(pc.v)) { cur = pc; continue; }
+      if (pc.v.length > 300) continue;
+      for (const [k, arr] of byName) {
+        if (!pc.nv.includes(k) || !nameIn(pc.nv, arr[0].name)) continue;
+        const o = occ.get(k) || occ.set(k, []).get(k), last = o[o.length - 1], e = el(pc);
+        if (last && last.date === cur && (near(last.el, e) || near(e, last.el))) continue;   // label + text of the same card
+        o.push({ date: cur, el: e, seq: seq++ });
+      }
+    }
+    const asg = [];
+    for (const [k, arr] of byName) {
+      const o = occ.get(k) || [];
+      o.forEach((x, i) => asg.push({ seq: x.seq, date: x.date, a: arr[Math.min(i, arr.length - 1)] }));
+      for (let i = o.length; i < arr.length; i++) asg.push({ seq: Infinity, date: null, a: arr[i] });
+    }
+    asg.sort((x, y) => x.seq - y.seq);
+    const map = new Map(), order = []; let unknown = null, total = 0;
+    for (const x of asg) {
+      let g;
+      if (x.date) {
+        g = map.get(x.date);
+        if (!g) { const sender = senderFor(x.date.n); g = { dateText: x.date.v, sender, label: x.date.v + (sender ? ' · ' + sender : ''), items: [] }; map.set(x.date, g); order.push(g); }
+      } else { g = unknown || (unknown = { dateText: '', sender: '', label: 'Date not detected', items: [] }); }
+      if (!g.items.some(i => i.id === x.a.id)) { g.items.push(x.a); total++; }
+    }
+    if (unknown) order.push(unknown);
+    return { groups: order, total, pieces };
+  }
 
   function render() {
     timer = null;
@@ -429,28 +497,39 @@
   }
   function renderInner() {
     if (!host) build();
-    const list = visibleList();
+    const { groups, total } = buildGroups();
     tglRef.textContent = showAll ? `Showing all loaded files (${known.size}). Click to show only this email` : `Show all loaded files (${known.size})`;
-    pill.textContent = list.length ? `📎 ${list.length} attachment${list.length === 1 ? '' : 's'} – drag me` : '📎 Attachments: none detected';
+    pill.textContent = total ? `📎 ${total} attachment${total === 1 ? '' : 's'} – drag me` : '📎 Attachments: none detected';
     listEl.textContent = '';
-    if (!list.length) { const e = document.createElement('li'); e.style.cssText = 'cursor:default;color:#666;font-size:11px'; e.textContent = known.size ? 'No attachments from the selected email are on screen. Use "Show all loaded files" if you expect some.' : 'No attachments seen yet. If this email has attachments, press Ctrl+Shift+R once so Outlook reloads them.'; listEl.appendChild(e); }
-    for (const a of list) {
-      const li = document.createElement('li');
-      li.draggable = true;
-      const span = document.createElement('span');
-      span.textContent = a.name;
-      span.title = a.name;
-      const ic = document.createElement('i');
-      ic.textContent = '📄'; ic.style.cssText = 'font-style:normal;font-size:11px;flex:none';
-      li.append(ic, span);
-      if (a.size) {
-        const sm = document.createElement('small');
-        sm.textContent = a.size > 1048576 ? (a.size / 1048576).toFixed(1) + ' MB' : Math.ceil(a.size / 1024) + ' KB';
-        li.append(sm);
+    if (!total) { const e = document.createElement('li'); e.style.cssText = 'cursor:default;color:#666;font-size:11px'; e.textContent = known.size ? 'No attachments from the selected email are on screen. Use "Show all loaded files" if you expect some.' : 'No attachments seen yet. If this email has attachments, press Ctrl+Shift+R once so Outlook reloads them.'; listEl.appendChild(e); }
+    for (const g of groups) {
+      const sep = document.createElement('li');
+      sep.className = 'sep';
+      const l1 = document.createElement('div'), l2 = document.createElement('div'), lab = document.createElement('span'), sv = document.createElement('button');
+      l1.className = l2.className = 'line';
+      lab.textContent = g.label; lab.title = g.label;
+      sv.textContent = 'Save'; sv.title = 'Save only these files…';
+      sv.addEventListener('click', () => saveOne(g));
+      sep.append(l1, lab, sv, l2);
+      listEl.appendChild(sep);
+      for (const a of g.items) {
+        const li = document.createElement('li');
+        li.draggable = true;
+        const span = document.createElement('span');
+        span.textContent = a.name;
+        span.title = a.name;
+        const ic = document.createElement('i');
+        ic.textContent = '📄'; ic.style.cssText = 'font-style:normal;font-size:11px;flex:none';
+        li.append(ic, span);
+        if (a.size) {
+          const sm = document.createElement('small');
+          sm.textContent = a.size > 1048576 ? (a.size / 1048576).toFixed(1) + ' MB' : Math.ceil(a.size / 1024) + ' KB';
+          li.append(sm);
+        }
+        li.addEventListener('mouseenter', () => prefetch(a));
+        li.addEventListener('dragstart', e => startDrag(e, a));
+        listEl.appendChild(li);
       }
-      li.addEventListener('mouseenter', () => prefetch(a));
-      li.addEventListener('dragstart', e => startDrag(e, a));
-      listEl.appendChild(li);
     }
   }
   // Show the pill as soon as the page loads, even before anything is detected.
@@ -484,24 +563,34 @@
 
   // ---------- 4. save all to a chosen folder ----------
 
-  async function saveAll(list) {
+  async function writeOne(dir, a, used) {
+    let blob;
+    try { blob = await fetchBlob(a); } catch (err) { throw new Error(`Could not download "${a.name}" (${err.message}).`); }
+    let nm = safeName(a.name); const dot = nm.lastIndexOf('.'), base = dot > 0 ? nm.slice(0, dot) : nm, ext = dot > 0 ? nm.slice(dot) : '';
+    for (let i = 2; used.has(nm.toLowerCase()); i++) nm = `${base} (${i})${ext}`;
+    used.add(nm.toLowerCase());
+    const fh = await dir.getFileHandle(nm, { create: true });
+    const w = await fh.createWritable();
+    await w.write(blob);
+    await w.close();
+  }
+  // Sub-folder name per message: 2026-12-09_1138_Gr Usha
+  function folderName(g) {
+    const m = g.dateText && g.dateText.match(/(\d{4})-(\d{2})-(\d{2})[ t]+(\d{1,2}):(\d{2})/i);
+    const d = m ? `${m[1]}-${m[2]}-${m[3]}_${m[4].padStart(2, '0')}${m[5]}` : safeName(g.dateText || 'Date not detected');
+    return (d + (g.sender ? '_' + safeName(g.sender).slice(0, 30) : '')).replace(/[. ]+$/, '').slice(0, 80) || 'attachments';
+  }
+  async function runSave(items, makeDirs) {
     statusEl.textContent = '';
-    if (!list.length) return;
+    if (!items.length) return;
     if (!learned()) { statusEl.style.color = '#c25e00'; statusEl.textContent = HINT; return; }
     try {
       const dir = await window.showDirectoryPicker({ mode: 'readwrite' });
-      let n = 0; const used = new Set();
-      for (const a of list) {
-        let blob;
-        try { blob = await fetchBlob(a); } catch (err) { throw new Error(`Could not download "${a.name}" (${err.message}).`); }
-        let nm = safeName(a.name); const dot = nm.lastIndexOf('.'), base = dot > 0 ? nm.slice(0, dot) : nm, ext = dot > 0 ? nm.slice(dot) : '';
-        for (let i = 2; used.has(nm.toLowerCase()); i++) nm = `${base} (${i})${ext}`;
-        used.add(nm.toLowerCase());
-        const fh = await dir.getFileHandle(nm, { create: true });
-        const w = await fh.createWritable();
-        await w.write(blob);
-        await w.close();
-        n++;
+      let n = 0;
+      for (const { g, list } of makeDirs) {
+        const target = g ? await dir.getDirectoryHandle(folderName(g), { create: true }) : dir;
+        const used = new Set();
+        for (const a of list) { await writeOne(target, a, used); n++; }
       }
       statusEl.style.color = '#107c10';
       statusEl.textContent = `Saved ${n} file(s).`;
@@ -511,6 +600,8 @@
       statusEl.textContent = String(err.message || err);
     }
   }
+  const saveAll = groups => runSave(groups.flatMap(g => g.items), groups.map(g => ({ g, list: g.items })));   // one sub-folder per message
+  const saveOne = g => runSave(g.items, [{ g: null, list: g.items }]);                                       // just this message, flat
 
   // Debug helpers for testing in the console.
   window.__odd = { failures, requests, get hasToken() { return !!authHeader; }, known, get latest() { return latestBatch; }, getCanary, attachmentUrl, ingest };
