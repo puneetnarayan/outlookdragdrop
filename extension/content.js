@@ -16,11 +16,13 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.1.14';
+  const VERSION = '0.1.15';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
   const known = new Map();      // attachmentId -> {id,name,contentType,size,t}
+  const seenAt = new Map();     // attachment id -> last time Outlook requested its thumbnail (= its card was rendered)
+  let epoch = Date.now();       // last time the selected email changed
   let showAll = false;          // panel toggle: list every attachment seen, not only those on screen
   const harvest = {};           // action/path -> number of attachments harvested (diagnostics)
   const shapeNotes = new Set(); // key names (no values) of attachment-like data we could NOT parse
@@ -265,6 +267,7 @@
       const u = new URL(url, location.href);
       if (!/GetAttachmentThumbnail/i.test(u.pathname)) return;
       const id = u.searchParams.get('id');
+      if (id) { seenAt.set(id, Date.now()); schedule(); }
       if (!id || known.has(id) || probed.has(id)) return;
       probed.add(id); probeQueue.push(id); setTimeout(pump, 150);   // let the request's own token headers be captured first
     } catch (_) {}
@@ -396,12 +399,28 @@
     }
     return norm(parts.join('\n'));
   }
-  // Attachments of the message(s) on screen: names that appear in the page. Rescanned on every change.
+  // Whole-name match: "1.docx" must not match inside "11.docx" or "a-1.docx".
+  const reCache = new Map();
+  function nameIn(hay, name) {
+    let re = reCache.get(name);
+    if (!re) { re = new RegExp('(?<![\\w.\\-])' + norm(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w\\-]|\\.\\w)'); reCache.set(name, re); }
+    return re.test(hay);
+  }
+  // Attachments of the message(s) on screen. Rescanned on every change.
+  // When several files share a name (e.g. "1.docx" in two emails), prefer those whose card Outlook rendered since the email changed.
   function visibleList() {
     const all = [...known.values()];
     if (showAll) return all;
     const hay = pageText();
-    return all.filter(a => hay.includes(norm(a.name)));
+    const byName = all.filter(a => nameIn(hay, a.name));
+    const groups = new Map();
+    byName.forEach(a => { const k = a.name.toLowerCase(); (groups.get(k) || groups.set(k, []).get(k)).push(a); });
+    const out = [];
+    for (const g of groups.values()) {
+      if (g.length > 1) { const fresh = g.filter(a => (seenAt.get(a.id) || 0) >= epoch - 500); out.push(...(fresh.length ? fresh : g)); }
+      else out.push(g[0]);
+    }
+    return out;
   }
 
   function render() {
@@ -499,5 +518,5 @@
   // Re-evaluate when the user opens another message.
   new MutationObserver(schedule).observe(document, { childList: true, subtree: true });
   let lastHref = location.href;
-  setInterval(() => { if (location.href !== lastHref) { lastHref = location.href; schedule(); } }, 500);
+  setInterval(() => { if (location.href !== lastHref) { lastHref = location.href; epoch = Date.now(); schedule(); } }, 300);
 })();
