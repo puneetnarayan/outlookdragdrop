@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Outlook Attachment Drag & Drop",
+  "version": "0.1.0",
+  "description": "Drag attachments from Outlook on the web straight into File Explorer.",
+  "content_scripts": [
+    {
+      "matches": ["https://outlook.office.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

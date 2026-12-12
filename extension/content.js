@@ -1,0 +1,242 @@
+/*
+ * Outlook Attachment Drag & Drop  (runs in the page's own JS world)
+ *
+ * 1. Watches Outlook's own network responses (fetch/XHR to service.svc) and
+ *    collects attachment metadata (id, name, type) as Outlook loads a message.
+ * 2. Shows a small "attachments" panel; each row can be dragged into File
+ *    Explorer using Chromium's non-standard "DownloadURL" drag type.
+ * 3. Also tries to make Outlook's own attachment cards draggable.
+ * 4. "Save all to folder" writes every attachment into a folder you pick.
+ *
+ * UNVERIFIED against a live tenant: the JSON shape (AttachmentId.Id / Name),
+ * the GetFileAttachment URL, and the canary source. Set DEBUG and check the
+ * console ("[ODD]" lines) and window.__odd.* when testing.
+ */
+(() => {
+  if (window.__oddLoaded) return;
+  window.__oddLoaded = true;
+
+  const DEBUG = true;
+  const log = (...a) => DEBUG && console.log('[ODD]', ...a);
+
+  const known = new Map();      // attachmentId -> {id,name,contentType,size,t}
+  let latestBatch = [];         // attachments from the most recent response
+  let canary = null;            // X-OWA-CANARY value, if we can find one
+
+  // ---------- 1. harvest metadata from Outlook's own calls ----------
+
+  function scan(node, out, depth = 0) {
+    if (!node || typeof node !== 'object' || depth > 14) return;
+    if (Array.isArray(node)) { node.forEach(n => scan(n, out, depth + 1)); return; }
+    const id = node.AttachmentId && node.AttachmentId.Id;
+    if (id && typeof node.Name === 'string' && !node.IsInline) {
+      out.push({ id, name: node.Name, contentType: node.ContentType || '', size: node.Size || 0 });
+    }
+    for (const k in node) scan(node[k], out, depth + 1);
+  }
+
+  function ingest(json) {
+    const found = [];
+    scan(json, found);
+    if (!found.length) return;
+    found.forEach(a => known.set(a.id, { ...a, t: Date.now() }));
+    latestBatch = found;
+    log('attachments seen:', found.map(a => a.name));
+    schedule();
+  }
+
+  function noteCanary(headers) {
+    try {
+      if (!headers) return;
+      let v = null;
+      if (typeof headers.get === 'function') v = headers.get('x-owa-canary');
+      else if (Array.isArray(headers)) { const h = headers.find(p => String(p[0]).toLowerCase() === 'x-owa-canary'); v = h && h[1]; }
+      else for (const k in headers) if (k.toLowerCase() === 'x-owa-canary') v = headers[k];
+      if (v) canary = v;
+    } catch (_) {}
+  }
+
+  const origFetch = window.fetch;
+  window.fetch = async function (input, init) {
+    noteCanary(init && init.headers);
+    if (input && typeof input === 'object') noteCanary(input.headers);
+    const res = await origFetch.apply(this, arguments);
+    try {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (url.includes('service.svc')) res.clone().json().then(ingest).catch(() => {});
+    } catch (_) {}
+    return res;
+  };
+
+  const xOpen = XMLHttpRequest.prototype.open;
+  const xSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+  XMLHttpRequest.prototype.open = function (m, url) {
+    this.__oddUrl = String(url);
+    this.addEventListener('load', () => {
+      try {
+        if (!this.__oddUrl.includes('service.svc')) return;
+        const body = this.responseType === 'json' ? this.response
+          : (this.responseType === '' || this.responseType === 'text') ? JSON.parse(this.responseText) : null;
+        if (body) ingest(body);
+      } catch (_) {}
+    });
+    return xOpen.apply(this, arguments);
+  };
+  XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+    if (String(k).toLowerCase() === 'x-owa-canary') canary = v;
+    return xSetHeader.apply(this, arguments);
+  };
+
+  function getCanary() {
+    if (canary) return canary;
+    const m = document.cookie.match(/(?:^|;\s*)X-OWA-CANARY=([^;]+)/i);
+    return m ? decodeURIComponent(m[1]) : null;
+  }
+
+  function attachmentUrl(a) {
+    const c = getCanary();
+    let u = `${location.origin}/owa/service.svc/s/GetFileAttachment?id=${encodeURIComponent(a.id)}`;
+    if (c) u += `&X-OWA-CANARY=${encodeURIComponent(c)}`;
+    return u;
+  }
+
+  const safeName = n => n.replace(/[\\/:*?"<>|\r\n]/g, '_');
+
+  function startDrag(e, a) {
+    const mime = a.contentType || 'application/octet-stream';
+    e.dataTransfer.effectAllowed = 'copy';
+    // Chromium-only: "mime:filename:absolute-url". Colons in filename are stripped.
+    e.dataTransfer.setData('DownloadURL', `${mime}:${safeName(a.name)}:${attachmentUrl(a)}`);
+    log('drag start', a.name);
+  }
+
+  // ---------- 2. panel ----------
+
+  let host, root, listEl, statusEl, pill, open = false, timer = null;
+
+  function build() {
+    host = document.createElement('div');
+    host.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;';
+    root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = `
+      <style>
+        *{box-sizing:border-box;font:13px "Segoe UI",system-ui,sans-serif}
+        .pill{background:#0f6cbd;color:#fff;border:0;border-radius:20px;padding:8px 14px;cursor:pointer;box-shadow:0 2px 8px #0004}
+        .card{width:300px;background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px #0005;overflow:hidden}
+        .hd{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;background:#0f6cbd;color:#fff}
+        .hd button{background:none;border:0;color:#fff;cursor:pointer;font-size:16px}
+        ul{list-style:none;margin:0;padding:6px;max-height:240px;overflow:auto}
+        li{padding:7px 8px;border-radius:5px;cursor:grab;display:flex;gap:6px;align-items:center;user-select:none}
+        li:hover{background:#e8f1fb}
+        li span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+        li small{color:#666}
+        .ft{padding:8px;border-top:1px solid #ddd}
+        .ft button{width:100%;padding:7px;border:1px solid #0f6cbd;background:#fff;color:#0f6cbd;border-radius:5px;cursor:pointer}
+        .st{padding:0 10px 8px;color:#a4262c;font-size:12px}
+        .tip{padding:6px 12px;color:#555;font-size:12px}
+      </style>
+      <button class="pill" part="pill"></button>
+      <div class="card" style="display:none">
+        <div class="hd"><b>Attachments</b><button class="x" title="Close">×</button></div>
+        <div class="tip">Drag a file into an open File Explorer window.</div>
+        <ul></ul>
+        <div class="ft"><button class="all">Save all to folder…</button></div>
+        <div class="st"></div>
+      </div>`;
+    pill = root.querySelector('.pill');
+    listEl = root.querySelector('ul');
+    statusEl = root.querySelector('.st');
+    const card = root.querySelector('.card');
+    const toggle = v => { open = v; card.style.display = v ? '' : 'none'; pill.style.display = v ? 'none' : ''; };
+    pill.onclick = () => toggle(true);
+    root.querySelector('.x').onclick = () => toggle(false);
+    root.querySelector('.all').onclick = () => saveAll(visibleList());
+    document.documentElement.appendChild(host);
+    toggle(false);
+  }
+
+  // Attachments belonging to the message on screen: names found in page text,
+  // falling back to the most recent batch.
+  function visibleList() {
+    const text = document.body ? document.body.innerText : '';
+    const vis = [...known.values()].filter(a => text.includes(a.name));
+    const list = vis.length ? vis : latestBatch;
+    const seen = new Set();
+    return list.filter(a => !seen.has(a.name) && seen.add(a.name));
+  }
+
+  function render() {
+    timer = null;
+    if (!host) build();
+    const list = visibleList();
+    host.style.display = list.length ? '' : 'none';
+    pill.textContent = `📎 ${list.length} attachment${list.length === 1 ? '' : 's'}`;
+    listEl.textContent = '';
+    for (const a of list) {
+      const li = document.createElement('li');
+      li.draggable = true;
+      const sz = a.size ? `<small>${a.size > 1048576 ? (a.size / 1048576).toFixed(1) + ' MB' : Math.ceil(a.size / 1024) + ' KB'}</small>` : '';
+      li.innerHTML = `<span></span>${sz}`;
+      li.firstChild.textContent = '📄 ' + a.name;
+      li.addEventListener('dragstart', e => startDrag(e, a));
+      listEl.appendChild(li);
+    }
+  }
+  function schedule() { if (!timer) timer = setTimeout(render, 400); }
+
+  // ---------- 3. make Outlook's own attachment cards draggable ----------
+
+  document.addEventListener('mouseover', e => {
+    let el = e.target;
+    for (let i = 0; i < 8 && el && el !== document.body; i++, el = el.parentElement) {
+      const label = el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title')) || '';
+      if (!label || label.length > 300) continue;
+      for (const a of known.values()) {
+        if (label.includes(a.name) && label.length < a.name.length + 120 && (el.innerText || '').length < 400) {
+          el.draggable = true;
+          el.dataset.oddId = a.id;
+          return;
+        }
+      }
+    }
+  }, true);
+
+  document.addEventListener('dragstart', e => {
+    const el = e.target && e.target.closest && e.target.closest('[data-odd-id]');
+    const a = el && known.get(el.dataset.oddId);
+    if (a) startDrag(e, a);
+  }, true);
+
+  // ---------- 4. save all to a chosen folder ----------
+
+  async function saveAll(list) {
+    statusEl.textContent = '';
+    if (!list.length) return;
+    try {
+      const dir = await window.showDirectoryPicker({ mode: 'readwrite' });
+      let n = 0;
+      for (const a of list) {
+        const r = await fetch(attachmentUrl(a), { credentials: 'include' });
+        const type = r.headers.get('content-type') || '';
+        if (!r.ok || type.includes('text/html')) throw new Error(`Could not download "${a.name}" (HTTP ${r.status}).`);
+        const fh = await dir.getFileHandle(safeName(a.name), { create: true });
+        const w = await fh.createWritable();
+        await w.write(await r.blob());
+        await w.close();
+        n++;
+      }
+      statusEl.style.color = '#107c10';
+      statusEl.textContent = `Saved ${n} file(s).`;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      statusEl.style.color = '#a4262c';
+      statusEl.textContent = String(err.message || err);
+    }
+  }
+
+  // Debug helpers for testing in the console.
+  window.__odd = { known, get latest() { return latestBatch; }, getCanary, attachmentUrl, ingest };
+
+  // Re-evaluate when the user opens another message.
+  new MutationObserver(schedule).observe(document, { childList: true, subtree: true });
+})();
