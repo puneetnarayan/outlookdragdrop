@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.1.13';
+  const VERSION = '0.1.14';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -154,7 +154,7 @@
   const cou = URL.createObjectURL;
   URL.createObjectURL = function (o) { if (recording && !inMine) push({ kind: 'createObjectURL', blobType: o && o.type, blobSize: o && o.size }); return cou.apply(this, arguments); };
   try {
-    new PerformanceObserver(l => l.getEntries().forEach(en => { learn(en.name, true); if (recording || RX.test(en.name)) logReq('resource:' + en.initiatorType, 'GET', en.name, en.responseStatus || '-'); }))
+    new PerformanceObserver(l => l.getEntries().forEach(en => { learn(en.name, true); noteThumb(en.name); if (recording || RX.test(en.name)) logReq('resource:' + en.initiatorType, 'GET', en.name, en.responseStatus || '-'); }))
       .observe({ type: 'resource', buffered: true });
   } catch (_) {}
 
@@ -162,6 +162,7 @@
   window.fetch = async function (input, init) {
     const reqUrl = typeof input === 'string' ? input : (input && (input.url || input.href)) || '';
     learn(reqUrl, false, init || (input && typeof input === 'object' ? input : null));
+    noteThumb(reqUrl);
     noteHeaders(init && init.headers, reqUrl);
     if (input && typeof input === 'object') noteHeaders(input.headers, reqUrl);
     const res = await origFetch.apply(this, arguments);
@@ -180,6 +181,7 @@
     this.__oddUrl = String(url);
     this.__oddMethod = m;
     learn(this.__oddUrl);
+    noteThumb(this.__oddUrl);
     this.addEventListener('load', () => {
       logReq('xhr', this.__oddMethod, this.__oddUrl, this.status, { type: this.getResponseHeader('content-type'), disposition: !!this.getResponseHeader('content-disposition') });
       try {
@@ -217,18 +219,24 @@
 
   const safeName = n => n.replace(/[\\/:*?"<>|\r\n]/g, '_');
 
-  async function fetchBlob(a) {
+  // One authenticated request for an attachment's file (retries once on 401: the token may have just refreshed).
+  async function requestAttachment(a, signal) {
     const attempt = () => {
       const headers = {};
       const tok = tokenFor(); if (tok) headers['Authorization'] = tok;   // latest token for the attachments host
       const c = getCanary(); if (c) headers['X-OWA-CANARY'] = c;
       const sameOrigin = !svcOrigin || svcOrigin === location.origin;
-      const opts = { headers };
+      const opts = { headers, signal };
       if (ownInit) opts.credentials = ownInit.credentials; else if (sameOrigin) opts.credentials = 'include';
       return origFetch.call(window, attachmentUrl(a), opts);
     };
     let r = await attempt();
-    if (r.status === 401) { await new Promise(res => setTimeout(res, 1500)); r = await attempt(); }   // token may have just been refreshed
+    if (r.status === 401) { await new Promise(res => setTimeout(res, 1500)); r = await attempt(); }
+    return r;
+  }
+
+  async function fetchBlob(a) {
+    const r = await requestAttachment(a);
     const type = r.headers.get('content-type') || '';
     if (!r.ok || type.includes('text/html')) {
       let body = ''; try { body = (await r.text()).slice(0, 300); } catch (_) {}
@@ -238,6 +246,49 @@
       throw new Error(`HTTP ${r.status}`);
     }
     return r.blob();
+  }
+
+  // ---- discover attachments (PDFs etc.) from the thumbnails Outlook requests for every card on screen ----
+  // Outlook asks for GetAttachmentThumbnail?id=… for each attachment card it renders. We ask the same server for
+  // that attachment's headers only (name/type/size), then abort before the body downloads.
+  const probed = new Set(), probeQueue = [], probeStats = { ok: 0, failed: 0, noName: 0, lastStatus: null };
+  let probing = 0;
+  function filenameFrom(cd) {
+    if (!cd) return '';
+    let m = cd.match(/filename\*\s*=\s*([^']*)'[^']*'([^;]+)/i);
+    if (m) { try { return decodeURIComponent(m[2].trim().replace(/^"|"$/g, '')); } catch (_) {} }
+    m = cd.match(/filename\s*=\s*"([^"]+)"/i) || cd.match(/filename\s*=\s*([^;]+)/i);
+    return m ? m[1].trim() : '';
+  }
+  function noteThumb(url) {
+    try {
+      const u = new URL(url, location.href);
+      if (!/GetAttachmentThumbnail/i.test(u.pathname)) return;
+      const id = u.searchParams.get('id');
+      if (!id || known.has(id) || probed.has(id)) return;
+      probed.add(id); probeQueue.push(id); setTimeout(pump, 150);   // let the request's own token headers be captured first
+    } catch (_) {}
+  }
+  function pump() { while (probing < 3 && probeQueue.length) { const id = probeQueue.shift(); probing++; probeOne(id).finally(() => { probing--; pump(); }); } }
+  async function probeOne(id) {
+    if (!learned()) { probed.delete(id); return; }
+    const ctl = new AbortController();
+    try {
+      const r = await requestAttachment({ id }, ctl.signal);
+      probeStats.lastStatus = r.status;
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const name = filenameFrom(r.headers.get('content-disposition'));
+      const a = { id, name, contentType: (r.headers.get('content-type') || '').split(';')[0], size: +r.headers.get('content-length') || 0 };
+      ctl.abort();                                              // we only wanted the headers
+      if (!name) { probeStats.noName++; return; }
+      known.set(id, { ...a, t: Date.now() }); probeStats.ok++;
+      harvest['thumbnail-probe'] = (harvest['thumbnail-probe'] || 0) + 1;
+      log('attachment discovered', name);
+      schedule();
+    } catch (e) {
+      probeStats.failed++; log('probe failed', String(e));
+      setTimeout(() => probed.delete(id), 30000);               // allow one later retry
+    }
   }
 
   // dragstart must be synchronous, so the bytes are fetched ahead (on hover).
@@ -324,7 +375,7 @@
       setTimeout(() => { recording = false; }, 90000);
     };
     diagBtn.onclick = async () => {
-      const text = JSON.stringify({ version: VERSION, hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: learned(), ownTemplate: svcOwn, known: known.size, onScreen: visibleList().length, harvest, unparsedShapes: [...shapeNotes], tokenHosts: Object.keys(tokensByHost), learnedHost: svcOrigin ? new URL(svcOrigin).host : null, pageHost: location.host, ownCredentials: ownInit && ownInit.credentials, learnErrors, learnedParams: svcQuery ? svcQuery.map(([k, v]) => k + (v ? '=<set>' : '=<empty>')) : null, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
+      const text = JSON.stringify({ version: VERSION, hasToken: !!authHeader, hasCanary: !!getCanary(), hasMailboxPath: learned(), ownTemplate: svcOwn, known: known.size, probe: probeStats, onScreen: visibleList().length, harvest, unparsedShapes: [...shapeNotes], tokenHosts: Object.keys(tokensByHost), learnedHost: svcOrigin ? new URL(svcOrigin).host : null, pageHost: location.host, ownCredentials: ownInit && ownInit.credentials, learnErrors, learnedParams: svcQuery ? svcQuery.map(([k, v]) => k + (v ? '=<set>' : '=<empty>')) : null, extraParams: Object.keys(svcExtra), requests, failures }, null, 2);
       try { await navigator.clipboard.writeText(text); statusEl.style.color = '#107c10'; statusEl.textContent = 'Diagnostics copied. Paste them into the chat.'; }
       catch (_) { const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'width:100%;height:120px'; card.append(t); t.select(); statusEl.textContent = 'Select all in the box below and copy it.'; }
     };
