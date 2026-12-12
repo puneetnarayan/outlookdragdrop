@@ -1,21 +1,36 @@
-# Outlook Attachment Drag & Drop (Chrome / Edge)
+# Outlook Drag & Drop (Chrome / Edge extension)
 
-Drag attachments from Outlook on the web (`outlook.office.com`) straight into a File Explorer window.
+Drag attachments from **Outlook on the web** straight into **File Explorer or the desktop**, instead of using each attachment's Download menu.
 
-## Install (dev)
-1. Chrome/Edge → `chrome://extensions` / `edge://extensions` → enable **Developer mode**.
-2. **Load unpacked** → select the `extension/` folder.
-3. Open Outlook on the web, open an email with attachments.
-4. A blue "📎 N attachments" pill appears bottom-right. Open File Explorer yourself, then drag a row from the panel (or the attachment card itself) into it.
-5. **Save all to folder…** writes every attachment into a folder you pick (multi-file drag is not supported by the browser mechanism used here).
+Current version: **0.1.18**. Works in the browser and in the installed Outlook web app (PWA).
+
+## Install (developer mode)
+
+1. Download and unzip `outlook-dragdrop-extension-vX.Y.Z.zip` into a new folder (or use the `extension` folder of this repo).
+2. Open `chrome://extensions` (or `edge://extensions`) and turn on **Developer mode**.
+3. Click **Load unpacked** and choose the folder that contains `manifest.json`.
+4. Open Outlook on the web (`outlook.office.com` or `outlook.cloud.microsoft`) and press Ctrl+Shift+R.
+
+To update: remove the old extension, unzip the new version into a **new** folder and load that. The panel title shows the running version.
+
+## Use
+
+- An orange pill appears at the bottom right. Click it to open the panel.
+- Select an email conversation. The panel lists its attachments, grouped per message with date and sender, in the order Outlook shows them.
+- **Drag** a row into an open File Explorer window or onto the desktop. Hover the row for a second first so the file is preloaded.
+- **Save** on a message header saves that message's files into a folder you pick. **Save all** creates one sub-folder per message.
+- Selecting another conversation rescans automatically. "Show all loaded files" lists everything seen so far.
+- **Copy diagnostics** copies technical details (no file names or ids) to paste when reporting a problem.
 
 ## How it works
-Runs in the page's JS world, observes Outlook's own `service.svc` responses to learn attachment ids/names, and sets Chromium's `DownloadURL` drag data (`mime:filename:url`) so Explorer downloads the file on drop. No permissions, no background worker.
 
-## Unverified (needs testing on a real tenant)
-- Outlook's JSON shape (`AttachmentId.Id`, `Name`) and the `/owa/service.svc/s/GetFileAttachment` URL + `X-OWA-CANARY` handling are from memory, not confirmed. If drops produce an HTML file or fail, check the console for `[ODD]` lines and `window.__odd`.
-- `DownloadURL` drag-out is a non-standard Chromium feature; verify in current Chrome/Edge on Windows.
-- Outlook may change internals at any time; this approach can break.
+- A content script runs in the page and reuses the signed-in user's own Outlook session; there is no app registration and the manifest requests no permissions.
+- Attachments are listed through Outlook's own mail service (`/api/v2.0`) for the selected conversation. If that is unavailable it falls back to scanning the page and the requests Outlook itself makes.
+- Files are fetched ahead of the drag into a `blob:` URL, then handed to the browser with the Chromium-only `DownloadURL` drag format. If a file is not preloaded the drag is cancelled rather than saving a broken file.
 
-## Next
-PWA (installed Outlook) once the extension is confirmed working.
+## Limits
+
+- Chrome / Edge (Chromium) only.
+- Relies on undocumented Outlook behaviour, so an Outlook update can break it.
+- Inline images, attached emails and cloud-link attachments are not supported.
+- Download policies set by your organization are not bypassed; if a file is blocked, ask your IT team.
