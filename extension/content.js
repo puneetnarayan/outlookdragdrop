@@ -690,30 +690,36 @@
     return null;
   }
   const headerTime = v => Date.parse(v.replace(/^[a-z]+,?\s+/i, '').replace(/\s+/, 'T'));
+  // Outlook's message LIST (left) also carries the same date text; only the reading pane is wanted.
+  const LISTROLE = '[role="listbox"],[role="option"],[role="grid"],[role="treegrid"],[role="gridcell"]';
+  const inList = el => !!(el.closest && el.closest(LISTROLE));
   function renderedHeaders() {
-    const out = [];
+    const all = [];
     for (const p of scanPieces()) {
       if (!p.attr || !DATE_RES[0].test(p.v)) continue;
       const el = visibleEl(p), t = headerTime(p.v);
-      if (el && !isNaN(t)) out.push({ el, t, y: el.getBoundingClientRect().top });
+      if (el && !isNaN(t) && !inList(el)) all.push({ el, t, y: el.getBoundingClientRect().top, cont: scrollParent(el) });
     }
-    return out;
+    // several scrolling areas may carry dates: the reading pane is the widest one
+    let best = null;
+    for (const h of all) if (h.cont && (!best || h.cont.clientWidth > best.clientWidth)) best = h.cont;
+    return { cont: best, headers: best ? all.filter(h => h.cont === best) : all };
   }
   async function goToMail(m) {
     const my = ++goToken;
     const want = norm(m.dateText || '');
     if (!want) return;
     const say = (txt, color) => { statusEl.style.color = color || '#c25e00'; statusEl.textContent = txt; };
-    const find = () => { const p = scanPieces().filter(x => x.nv === want).map(visibleEl).filter(Boolean); return p[0] || null; };
+    let cont = renderedHeaders().cont;
+    const find = () => { const p = scanPieces().filter(x => x.nv === want).map(visibleEl).filter(e => e && !inList(e) && (!cont || scrollParent(e) === cont)); return p[0] || null; };
     let el = find();
     if (!el) {
-      const hs0 = renderedHeaders();
-      const cont = hs0.length ? scrollParent(hs0[0].el) : null;
+      cont = renderedHeaders().cont;
       if (!cont) { say('That email is not on screen in Outlook (open the conversation, then click the row again).'); return; }
       say('Searching for that email in Outlook…');
       let dir = -1, flipped = false;
       for (let i = 0; i < 40 && my === goToken; i++) {
-        const hs = renderedHeaders().sort((a, b) => a.y - b.y);
+        const hs = renderedHeaders().headers.sort((a, b) => a.y - b.y);
         if (hs.length >= 2 && hs[0].t !== hs[hs.length - 1].t) {
           const asc = hs[0].t < hs[hs.length - 1].t;                    // older messages at the top?
           const older = m.t < Math.min(...hs.map(h => h.t)), newer = m.t > Math.max(...hs.map(h => h.t));
@@ -736,7 +742,7 @@
     await sleep(300);
     if (my !== goToken) return;
     el = find() || el;
-    const cont = scrollParent(el);
+    cont = scrollParent(el);
     if (cont) cont.scrollTo({ top: cont.scrollTop + (el.getBoundingClientRect().top - cont.getBoundingClientRect().top) - cont.clientHeight / 3, behavior: 'smooth' });
     else el.scrollIntoView({ block: 'start', behavior: 'smooth' });
     const old = el.style.outline; el.style.outline = '3px solid #ffd400'; el.style.outlineOffset = '2px';
