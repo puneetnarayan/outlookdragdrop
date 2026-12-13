@@ -677,24 +677,70 @@
     if (btnOne) { btnOne.disabled = !(mail && mail.length); btnAll.disabled = !(mail && mail.length); }
   }
 
-  // Bring the clicked email into view in Outlook's reading pane: find the header Outlook labels with the same date/time,
-  // expand it if it is collapsed, scroll to it and flash an outline.
-  function goToMail(m) {
+  // Bring the clicked email into view in Outlook's reading pane, positioned at the top third.
+  // Outlook only renders the messages near the scroll position, so if the header is not on the page the pane is
+  // scrolled step by step (towards where that date should be) until it appears.
+  let goToken = 0;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const visibleEl = p => { const e = p.n.nodeType === 3 ? p.n.parentElement : p.n; return e && e.getClientRects().length ? e : null; };
+  function scrollParent(el) {
+    for (let x = el && el.parentElement; x && x !== document.body; x = x.parentElement) {
+      try { const o = getComputedStyle(x).overflowY; if (/(auto|scroll)/.test(o) && x.scrollHeight > x.clientHeight + 5) return x; } catch (_) {}
+    }
+    return null;
+  }
+  const headerTime = v => Date.parse(v.replace(/^[a-z]+,?\s+/i, '').replace(/\s+/, 'T'));
+  function renderedHeaders() {
+    const out = [];
+    for (const p of scanPieces()) {
+      if (!p.attr || !DATE_RES[0].test(p.v)) continue;
+      const el = visibleEl(p), t = headerTime(p.v);
+      if (el && !isNaN(t)) out.push({ el, t, y: el.getBoundingClientRect().top });
+    }
+    return out;
+  }
+  async function goToMail(m) {
+    const my = ++goToken;
     const want = norm(m.dateText || '');
     if (!want) return;
-    const els = scanPieces().filter(p => p.nv === want).map(p => (p.n.nodeType === 3 ? p.n.parentElement : p.n)).filter(e => e && e.getClientRects().length);
-    if (!els.length) { statusEl.style.color = '#c25e00'; statusEl.textContent = 'That email is not on screen in Outlook (open the conversation and scroll, then click the row again).'; return; }
-    const el = els[0];
+    const say = (txt, color) => { statusEl.style.color = color || '#c25e00'; statusEl.textContent = txt; };
+    const find = () => { const p = scanPieces().filter(x => x.nv === want).map(visibleEl).filter(Boolean); return p[0] || null; };
+    let el = find();
+    if (!el) {
+      const hs0 = renderedHeaders();
+      const cont = hs0.length ? scrollParent(hs0[0].el) : null;
+      if (!cont) { say('That email is not on screen in Outlook (open the conversation, then click the row again).'); return; }
+      say('Searching for that email in Outlook…');
+      let dir = -1, flipped = false;
+      for (let i = 0; i < 40 && my === goToken; i++) {
+        const hs = renderedHeaders().sort((a, b) => a.y - b.y);
+        if (hs.length >= 2 && hs[0].t !== hs[hs.length - 1].t) {
+          const asc = hs[0].t < hs[hs.length - 1].t;                    // older messages at the top?
+          const older = m.t < Math.min(...hs.map(h => h.t)), newer = m.t > Math.max(...hs.map(h => h.t));
+          if (older || newer) dir = (older === asc) ? -1 : 1;
+        }
+        const before = cont.scrollTop;
+        cont.scrollTop = before + dir * Math.max(120, cont.clientHeight * 0.8);
+        await sleep(300);
+        if (my !== goToken) return;
+        el = find();
+        if (el) break;
+        if (Math.abs(cont.scrollTop - before) < 2) { if (flipped) break; flipped = true; dir = -dir; }
+      }
+      if (!el) { say('Could not find that email in Outlook. Scroll the conversation manually and click the row again.'); return; }
+    }
     statusEl.textContent = '';
     for (let i = 0, x = el; i < 12 && x; i++, x = x.parentElement) {
       if (x.getAttribute && x.getAttribute('aria-expanded') === 'false') { x.click(); break; }
     }
-    const show = () => {
-      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      const old = el.style.outline; el.style.outline = '3px solid #ffd400'; el.style.outlineOffset = '2px';
-      setTimeout(() => { el.style.outline = old; }, 2500);
-    };
-    setTimeout(show, 250);
+    await sleep(300);
+    if (my !== goToken) return;
+    el = find() || el;
+    const cont = scrollParent(el);
+    if (cont) cont.scrollTo({ top: cont.scrollTop + (el.getBoundingClientRect().top - cont.getBoundingClientRect().top) - cont.clientHeight / 3, behavior: 'smooth' });
+    else el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    const old = el.style.outline; el.style.outline = '3px solid #ffd400'; el.style.outlineOffset = '2px';
+    setTimeout(() => { el.style.outline = old; }, 2500);
   }
 
   async function fetchBody(m) {
