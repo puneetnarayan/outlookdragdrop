@@ -2,7 +2,7 @@
 
 Drag attachments from **Outlook on the web** straight into **File Explorer or the desktop**, instead of using each attachment's Download menu.
 
-Current version: **0.2.2**. Works in the browser and in the installed Outlook web app (PWA).
+Current version: **0.2.3**. Works in the browser and in the installed Outlook web app (PWA).
 
 ## Install (developer mode)
 
@@ -15,7 +15,7 @@ To update: remove the old extension, unzip the new version into a **new** folder
 
 ## Use
 
-- A yellow pill (black text) appears at the bottom right. Click it to open the panel.
+- A pastel-yellow pill (black text) appears at the bottom right. Click it to open the panel.
 - The top of the panel is a table of the open conversation's emails (newest first): date & time, From, To, subject, number of attachments, days since today. It refreshes when you open another conversation. Click a row to select an email.
 - **Download selected email (PDF)** saves the selected row (header + body text). **Download whole conversation (PDF)** saves all messages, oldest first. PDFs are text only (no attachments or images); characters outside Western European text print as "?".
 - Select an email conversation. The panel lists its attachments, grouped per message with date and sender, in the order Outlook shows them.
