@@ -268,6 +268,8 @@
   }
   const pad2 = n => String(n).padStart(2, '0');
   const fmtDate = iso => { const d = new Date(iso); if (isNaN(d)) return ''; return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' + d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const fmtDisp = iso => { const d = new Date(iso); if (isNaN(d)) return ''; return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' + pad2(d.getDate()) + '-' + MON[d.getMonth()] + '-' + pad2(d.getFullYear() % 100) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };   // Sat 12-Dec-26 16:50
   async function refreshRest() {
     const key = convKey();
     if (!key || !restTok() || restState.busy) return;
@@ -294,7 +296,7 @@
         }
         const sender = ((m.From && m.From.EmailAddress && (m.From.EmailAddress.Name || m.From.EmailAddress.Address)) || '').slice(0, 60);
         const dateText = fmtDate(m.ReceivedDateTime);
-        mail.push({ id: m.Id, iso: m.ReceivedDateTime, t: Date.parse(m.ReceivedDateTime) || 0, dateText, from: person(m.From), to: (m.ToRecipients || []).map(person), cc: (m.CcRecipients || []).map(person), subject: m.Subject || '(no subject)', attCount: items.length });
+        mail.push({ id: m.Id, iso: m.ReceivedDateTime, t: Date.parse(m.ReceivedDateTime) || 0, dateText, dateDisp: fmtDisp(m.ReceivedDateTime), from: person(m.From), to: (m.ToRecipients || []).map(person), cc: (m.CcRecipients || []).map(person), subject: m.Subject || '(no subject)', attCount: items.length });
         if (items.length) groups.push({ dateText, sender, label: (dateText || 'Date not detected') + (sender ? ' · ' + sender : ''), items, t: Date.parse(m.ReceivedDateTime) || 0 });
       }
       { const seenM = new Set(); const u = mail.filter(x => { const sig = x.from.addr + '|' + x.iso + '|' + x.subject; if (seenM.has(sig)) return false; seenM.add(sig); return true; }); mail.length = 0; mail.push(...u); }
@@ -665,14 +667,34 @@
       for (const m of mail) {
         const tr = document.createElement('tr');
         if (m.id === selId) tr.className = 'sel';
-        const cells = [[m.dateText || ''], [personShort(m.from), personFull(m.from)], [m.to.map(personShort).join('; '), m.to.map(personFull).join('; ')], [m.subject], [String(m.attCount), '', 'n'], [String(daysSince(m.t)), '', 'n']];
+        const cells = [[m.dateDisp || ''], [personShort(m.from), personFull(m.from)], [m.to.map(personShort).join('; '), m.to.map(personFull).join('; ')], [m.subject], [String(m.attCount), '', 'n'], [String(daysSince(m.t)), '', 'n']];
         for (const [txt, title, cls] of cells) { const td = document.createElement('td'); td.textContent = txt; td.title = title || txt; if (cls) td.className = cls; tr.appendChild(td); }
-        tr.addEventListener('click', () => { selId = m.id; renderMail(); });
+        tr.addEventListener('click', () => { selId = m.id; renderMail(); goToMail(m); });
         mailBody.appendChild(tr);
       }
     }
     mailWrap.scrollTop = top;
     if (btnOne) { btnOne.disabled = !(mail && mail.length); btnAll.disabled = !(mail && mail.length); }
+  }
+
+  // Bring the clicked email into view in Outlook's reading pane: find the header Outlook labels with the same date/time,
+  // expand it if it is collapsed, scroll to it and flash an outline.
+  function goToMail(m) {
+    const want = norm(m.dateText || '');
+    if (!want) return;
+    const els = scanPieces().filter(p => p.nv === want).map(p => (p.n.nodeType === 3 ? p.n.parentElement : p.n)).filter(e => e && e.getClientRects().length);
+    if (!els.length) { statusEl.style.color = '#c25e00'; statusEl.textContent = 'That email is not on screen in Outlook (open the conversation and scroll, then click the row again).'; return; }
+    const el = els[0];
+    statusEl.textContent = '';
+    for (let i = 0, x = el; i < 12 && x; i++, x = x.parentElement) {
+      if (x.getAttribute && x.getAttribute('aria-expanded') === 'false') { x.click(); break; }
+    }
+    const show = () => {
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      const old = el.style.outline; el.style.outline = '3px solid #ffd400'; el.style.outlineOffset = '2px';
+      setTimeout(() => { el.style.outline = old; }, 2500);
+    };
+    setTimeout(show, 250);
   }
 
   async function fetchBody(m) {
@@ -686,7 +708,7 @@
   function messageBlocks(m, body) {
     const b = [{ type: 'head', text: 'From: ' + personFull(m.from) }, { type: 'text', text: 'To: ' + (m.to.map(personFull).join('; ') || '-') }];
     if (m.cc.length) b.push({ type: 'text', text: 'Cc: ' + m.cc.map(personFull).join('; ') });
-    b.push({ type: 'text', text: 'Date: ' + (m.dateText || m.iso || '') }, { type: 'text', text: 'Subject: ' + m.subject }, { type: 'rule' }, { type: 'text', text: body || '(no text)' });
+    b.push({ type: 'text', text: 'Date: ' + (m.dateDisp || m.iso || '') }, { type: 'text', text: 'Subject: ' + m.subject }, { type: 'rule' }, { type: 'text', text: body || '(no text)' });
     return b;
   }
   function saveBytes(bytes, name) {
