@@ -431,6 +431,7 @@
         li.sep button{flex:none;font-size:10px;padding:2px 7px;border:1px solid #000;background:#ffd400;color:#000;border-radius:4px;cursor:pointer}
         .ft{padding:8px;border-top:1px solid #ddd}
         .ft button{width:100%;padding:9px;border:2px solid #000;background:#fff;color:#000;font-weight:600;border-radius:5px;cursor:pointer}
+        .ft .more{display:block;width:auto;margin:6px auto 0;padding:0 18px;border:0;background:none;font-size:16px;line-height:1;color:#000}
         .st{padding:0 10px 8px;color:#a4262c;font-size:12px}
         .tip{padding:6px 12px;color:#555;font-size:12px}
       ` }));
@@ -454,13 +455,17 @@
     btnAll = h('button', { textContent: 'Download whole conversation (PDF)' });
     btnOne.onclick = () => downloadPdf(false);
     btnAll.onclick = () => downloadPdf(true);
+    const moreBox = h('div', {}, diagBtn, recBtn);
+    moreBox.style.display = 'none';
+    const moreBtn = h('button', { className: 'more', title: 'More tools (diagnostics)', textContent: '\u25BE' });
+    moreBtn.onclick = () => { const o = moreBox.style.display === 'none'; moreBox.style.display = o ? '' : 'none'; moreBtn.textContent = o ? '\u25B4' : '\u25BE'; };
     const card = h('div', { className: 'card' },
-      h('div', { className: 'hd' }, h('b', { textContent: 'Outlook Mail Tools  v' + VERSION }), closeBtn),
+      h('div', { className: 'hd' }, h('b', { textContent: 'Outlook Mail Tools  v' + VERSION + ' by Puneet Narayan' }), closeBtn),
       h('div', { className: 'mail' }, mailWrap, mailMsg, h('div', { className: 'pdfs' }, btnOne, btnAll)),
       h('h4', { textContent: 'Attachments' }),
       (tipEl = h('div', { className: 'tip', textContent: 'Drag a file into an open File Explorer window.' })),
       listEl,
-      h('div', { className: 'ft' }, allBtn, toggleBtn, diagBtn, recBtn),
+      h('div', { className: 'ft' }, allBtn, toggleBtn, moreBtn, moreBox),
       statusEl);
     card.style.display = 'none';
     root.append(pill, card);
