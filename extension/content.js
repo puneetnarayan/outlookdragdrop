@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.2.0';
+  const VERSION = '0.2.1';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -394,7 +394,7 @@
   // ---------- 2. panel ----------
 
   let tipEl, tglRef, host, root, listEl, statusEl, pill, open = false, timer = null;
-  let mailWrap, mailBody, mailMsg, btnOne, btnAll, selId = null, selKey = null;
+  let bodyEl, selFile = null, mailWrap, mailBody, mailMsg, btnOne, btnAll, selId = null, selKey = null;
 
   function build() {
     host = document.createElement('div');
@@ -402,54 +402,56 @@
     root = host.attachShadow({ mode: 'open' });
     const h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); kids.forEach(k => e.append(k)); return e; };
     root.append(h('style', { textContent: `
-        *{box-sizing:border-box;font:13px "Segoe UI",system-ui,sans-serif}
-        .pill{background:#ffd400;color:#000;border:2px solid #000;border-radius:16px;padding:8px 14px;font-size:10px;font-weight:700;cursor:pointer;box-shadow:0 2px 8px #0007}
-        .card{min-width:340px;width:max-content;max-width:calc(100vw - 48px);background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px #0005;overflow:hidden}
-        .hd{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#ffd400;color:#000;font-size:16px}
-        .hd button{background:none;border:0;color:#000;cursor:pointer;font-size:16px}
+        *{box-sizing:border-box;font:13px "Segoe UI",system-ui,sans-serif;font-weight:400}
+        button{cursor:pointer;color:#000;background:#ffd400;border:1px solid #000;border-radius:4px;padding:3px 9px;font-size:12px;line-height:1.3;white-space:nowrap}
+        button:hover:not(:disabled){background:#ff9500}
+        button:disabled{opacity:.45;cursor:default}
+        .pill{border:2px solid #000;border-radius:16px;padding:6px 12px;font-size:11px;box-shadow:0 2px 8px #0007}
+        .card{position:relative;display:flex;flex-direction:column;min-width:340px;width:max-content;max-width:calc(100vw - 48px);max-height:calc(100vh - 48px);background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px #0005;overflow:hidden}
+        .grip{position:absolute;left:3px;top:3px;width:14px;height:14px;cursor:nwse-resize;z-index:3;border-top:3px solid #000;border-left:3px solid #000;border-radius:6px 0 0 0;opacity:.55}
+        .grip:hover{opacity:1}
+        .hd{flex:none;display:flex;justify-content:space-between;align-items:center;padding:8px 10px 8px 22px;background:#ffd400;color:#000;font-size:16px}
+        .hd b{font-weight:400}
+        .hd .x{background:none;border:0;font-size:30px;line-height:1;padding:0 10px;border-radius:4px}
+        .body{flex:1;min-height:0;overflow:auto}
         .mail{padding:8px 8px 0}
         .mtw{max-height:200px;overflow:auto;border:1px solid #ddd;border-radius:5px}
         table{border-collapse:collapse;width:100%}
-        th{position:sticky;top:0;background:#ffd400;color:#000;font-size:11px;font-weight:700;text-align:left;padding:5px 8px;white-space:nowrap}
+        th{position:sticky;top:0;background:#ffd400;color:#000;font-size:11px;text-align:left;padding:5px 8px;white-space:nowrap}
         td{font-size:11px;padding:4px 8px;white-space:nowrap;border-top:1px solid #eee;max-width:220px;overflow:hidden;text-overflow:ellipsis}
         td.n,th.n{text-align:right}
         tbody tr{cursor:pointer}
-        tbody tr:hover{background:#fff6c2}
-        tbody tr.sel{background:#ffe766;font-weight:600}
-        .pdfs{display:flex;gap:6px;padding:8px 0}
-        .pdfs button{flex:1;padding:8px;border:2px solid #000;background:#ffd400;color:#000;font-weight:700;border-radius:5px;cursor:pointer}
-        .pdfs button:disabled{opacity:.45;cursor:default}
+        tbody tr:hover,tbody tr.sel{background:#ff9500}
+        .bar{display:flex;flex-wrap:nowrap;gap:6px;padding:8px 0;overflow-x:auto}
         .mmsg{color:#666;font-size:11px;padding:4px 2px}
-        h4{margin:4px 14px 0;font-size:12px}
+        h4{margin:4px 14px 0;font-size:12px;font-weight:400}
         ul{list-style:none;margin:0;padding:6px;max-height:300px;overflow:auto}
-        li{padding:5px 8px;border-radius:5px;cursor:grab;display:flex;gap:6px;align-items:flex-start;user-select:none}
-        li:hover{background:#fff6c2}
+        li{padding:4px 8px;border-radius:5px;cursor:grab;display:flex;gap:6px;align-items:flex-start;user-select:none}
+        li:hover,li.sel{background:#ff9500}
         li span{flex:1;white-space:nowrap;font-size:11px;line-height:1.3}
-        li small{color:#666;font-size:10px;white-space:nowrap;margin-top:1px}
+        li small{color:#444;font-size:10px;white-space:nowrap;margin-top:1px}
         li.sep{cursor:default;align-items:center;gap:6px;padding:8px 2px 2px;color:#000}
         li.sep:hover{background:none}
         li.sep .line{flex:1;height:1px;background:#d9b800;min-width:8px}
-        li.sep span{flex:none;white-space:nowrap;text-align:center;font-size:10px;font-weight:700;line-height:1.25}
-        li.sep button{flex:none;font-size:10px;padding:2px 7px;border:1px solid #000;background:#ffd400;color:#000;border-radius:4px;cursor:pointer}
-        .ft{padding:8px;border-top:1px solid #ddd}
-        .ft button{width:100%;padding:9px;border:2px solid #000;background:#fff;color:#000;font-weight:600;border-radius:5px;cursor:pointer}
-        .ft .more{display:block;width:auto;margin:6px auto 0;padding:0 18px;border:0;background:none;font-size:16px;line-height:1;color:#000}
+        li.sep span{flex:none;white-space:nowrap;text-align:center;font-size:10px;line-height:1.25}
+        li.sep button{flex:none;font-size:10px;padding:1px 7px}
+        .ft{padding:4px 8px 6px;border-top:1px solid #ddd;display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+        .ft .row{display:flex;gap:6px;flex-wrap:wrap}
+        .ft .more{background:none;border:0;font-size:16px;line-height:1;padding:0 8px}
+        .ft .more:hover{background:#ff9500}
         .st{padding:0 10px 8px;color:#a4262c;font-size:12px}
-        .tip{padding:6px 12px;color:#555;font-size:12px}
+        .tip{padding:4px 12px;color:#555;font-size:12px}
       ` }));
     pill = h('button', { className: 'pill' });
     listEl = h('ul');
     statusEl = h('div', { className: 'st' });
     const closeBtn = h('button', { className: 'x', title: 'Close', textContent: '×' });
-    const allBtn = h('button', { className: 'all', textContent: 'Save all (a sub-folder per message)…' });
+    const allBtn = h('button', { className: 'all', textContent: 'Save all (sub-folder per message)' });
     const toggleBtn = h('button', { className: 'all', textContent: 'Show all loaded files' });
-    toggleBtn.style.marginTop = '6px';
     toggleBtn.onclick = () => { showAll = !showAll; render(); };
     tglRef = toggleBtn;
     const diagBtn = h('button', { className: 'all', textContent: 'Copy diagnostics' });
-    diagBtn.style.marginTop = '6px';
     const recBtn = h('button', { className: 'all', textContent: 'Record Outlook download (90s)' });
-    recBtn.style.marginTop = '6px';
     mailBody = h('tbody');
     mailMsg = h('div', { className: 'mmsg' });
     mailWrap = h('div', { className: 'mtw' }, h('table', {}, h('thead', {}, h('tr', {}, ...[['Date & time', ''], ['From', ''], ['To', ''], ['Email subject', ''], ['Attachments', 'n'], ['Days since today', 'n']].map(([t, c]) => h('th', { textContent: t, className: c })))), mailBody));
@@ -457,18 +459,38 @@
     btnAll = h('button', { textContent: 'Download whole conversation (PDF)' });
     btnOne.onclick = () => downloadPdf(false);
     btnAll.onclick = () => downloadPdf(true);
-    const moreBox = h('div', {}, diagBtn, recBtn);
+    const moreBox = h('div', { className: 'row' }, diagBtn, recBtn);
     moreBox.style.display = 'none';
     const moreBtn = h('button', { className: 'more', title: 'More tools (diagnostics)', textContent: '\u25BE' });
     moreBtn.onclick = () => { const o = moreBox.style.display === 'none'; moreBox.style.display = o ? '' : 'none'; moreBtn.textContent = o ? '\u25B4' : '\u25BE'; };
-    const card = h('div', { className: 'card' },
+    const grip = h('div', { className: 'grip', title: 'Drag to resize' });
+    const card = h('div', { className: 'card' }, grip,
       h('div', { className: 'hd' }, h('b', { textContent: 'Outlook Mail Tools  v' + VERSION + ' by Puneet Narayan' }), closeBtn),
-      h('div', { className: 'mail' }, mailWrap, mailMsg, h('div', { className: 'pdfs' }, btnOne, btnAll)),
-      h('h4', { textContent: 'Attachments' }),
-      (tipEl = h('div', { className: 'tip', textContent: 'Drag a file into an open File Explorer window.' })),
-      listEl,
-      h('div', { className: 'ft' }, allBtn, toggleBtn, moreBtn, moreBox),
-      statusEl);
+      (bodyEl = h('div', { className: 'body' },
+        h('div', { className: 'mail' }, mailWrap, mailMsg, h('div', { className: 'bar' }, btnOne, btnAll, allBtn, toggleBtn)),
+        h('h4', { textContent: 'Attachments' }),
+        (tipEl = h('div', { className: 'tip', textContent: 'Drag a file into an open File Explorer window.' })),
+        listEl,
+        h('div', { className: 'ft' }, moreBtn, moreBox),
+        statusEl)));
+    // resizable: the panel is anchored bottom-right, so the top-left grip grows it up and to the left
+    const SKEY = 'odd.size';
+    const applySize = (w, hgt) => {
+      w = Math.max(340, Math.min(w, innerWidth - 48)); hgt = Math.max(220, Math.min(hgt, innerHeight - 48));
+      card.style.width = w + 'px'; card.style.height = hgt + 'px';
+      mailWrap.style.maxHeight = Math.max(80, Math.round(hgt * 0.38)) + 'px';
+      listEl.style.maxHeight = Math.max(80, Math.round(hgt * 0.3)) + 'px';
+      return [w, hgt];
+    };
+    try { const sv = JSON.parse(localStorage.getItem(SKEY) || 'null'); if (sv && sv.w && sv.h) applySize(sv.w, sv.h); } catch (_) {}
+    grip.addEventListener('pointerdown', e => {
+      e.preventDefault(); grip.setPointerCapture(e.pointerId);
+      const r = card.getBoundingClientRect(), x0 = e.clientX, y0 = e.clientY;
+      const mv = ev => applySize(r.width + (x0 - ev.clientX), r.height + (y0 - ev.clientY));
+      const up = ev => { grip.removeEventListener('pointermove', mv); grip.removeEventListener('pointerup', up);
+        const [w, hgt] = mv(ev); try { localStorage.setItem(SKEY, JSON.stringify({ w, h: hgt })); } catch (_) {} };
+      grip.addEventListener('pointermove', mv); grip.addEventListener('pointerup', up);
+    });
     card.style.display = 'none';
     root.append(pill, card);
     const toggle = v => { open = v; if (v) renderMail(); card.style.display = v ? '' : 'none'; pill.style.display = v ? 'none' : ''; };
@@ -629,6 +651,7 @@
       for (const a of g.items) {
         const li = document.createElement('li');
         li.draggable = true;
+        if (selFile === a.id) li.className = 'sel';
         const span = document.createElement('span');
         span.textContent = a.name;
         span.title = a.name;
@@ -640,6 +663,7 @@
           sm.textContent = a.size > 1048576 ? (a.size / 1048576).toFixed(1) + ' MB' : Math.ceil(a.size / 1024) + ' KB';
           li.append(sm);
         }
+        li.addEventListener('click', () => { selFile = a.id; render(); });
         li.addEventListener('mouseenter', () => prefetch(a));
         li.addEventListener('dragstart', e => startDrag(e, a));
         listEl.appendChild(li);

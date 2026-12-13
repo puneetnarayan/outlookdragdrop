@@ -2,7 +2,7 @@
 
 Drag attachments from **Outlook on the web** straight into **File Explorer or the desktop**, instead of using each attachment's Download menu.
 
-Current version: **0.2.0**. Works in the browser and in the installed Outlook web app (PWA).
+Current version: **0.2.1**. Works in the browser and in the installed Outlook web app (PWA).
 
 ## Install (developer mode)
 
