@@ -1,12 +1,18 @@
 {
   "manifest_version": 3,
-  "name": "Outlook Attachment Drag & Drop",
-  "version": "0.1.18",
-  "description": "Drag attachments from Outlook on the web straight into File Explorer.",
+  "name": "Outlook Mail Tools: Attachments & PDF",
+  "version": "0.2.0",
+  "description": "In Outlook on the web: drag attachments to File Explorer, list a conversation's emails with days since today, and download an email or whole conversation as PDF.",
   "content_scripts": [
     {
-      "matches": ["https://outlook.office.com/*", "https://outlook.cloud.microsoft/*"],
-      "js": ["content.js"],
+      "matches": [
+        "https://outlook.office.com/*",
+        "https://outlook.cloud.microsoft/*"
+      ],
+      "js": [
+        "pdf.js",
+        "content.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     }
