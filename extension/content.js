@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.2.1';
+  const VERSION = '0.2.2';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -366,14 +366,14 @@
 
   // dragstart must be synchronous, so the bytes are fetched ahead (on hover).
   const failedAt = new Map();
-  function prefetch(a) {
+  function prefetch(a, quiet) {
     if (blobs.has(a.id)) return;
-    if (!ready(a)) { if (statusEl) { statusEl.style.color = '#c25e00'; statusEl.textContent = HINT; } return; }
+    if (!ready(a)) { if (quiet) return; if (statusEl) { statusEl.style.color = '#c25e00'; statusEl.textContent = HINT; } return; }
     if (Date.now() - (failedAt.get(a.id) || 0) < 30000) return;   // don't hammer the server after a failure
     blobs.set(a.id, null);
-    fetchBlob(a).then(b => { inMine = true; try { blobs.set(a.id, URL.createObjectURL(b)); } finally { inMine = false; } log('ready', a.name); })
+    fetchBlob(a).then(b => { inMine = true; try { blobs.set(a.id, URL.createObjectURL(b)); } finally { inMine = false; } log('ready', a.name); schedule(); })
       .catch(err => { blobs.delete(a.id); failedAt.set(a.id, Date.now()); log('prefetch failed', a.name, err.message);
-        if (statusEl) { statusEl.style.color = '#a4262c'; statusEl.textContent = `Could not fetch "${a.name}" (${err.message}).`; } });
+        if (statusEl && !quiet) { statusEl.style.color = '#a4262c'; statusEl.textContent = `Could not fetch "${a.name}" (${err.message}).`; } });
   }
 
   function startDrag(e, a) {
@@ -637,6 +637,7 @@
     tglRef.textContent = showAll ? `Showing all loaded files (${known.size}). Click to show only this email` : `Show all loaded files (${known.size})`;
     pill.textContent = total ? `📎 ${total} attachment${total === 1 ? '' : 's'} – drag me` : '📎 Attachments: none detected';
     listEl.textContent = '';
+    let preloaded = 0;
     if (!total) { const e = document.createElement('li'); e.style.cssText = 'cursor:default;color:#666;font-size:11px'; e.textContent = known.size ? 'No attachments from the selected email are on screen. Use "Show all loaded files" if you expect some.' : 'No attachments seen yet. If this email has attachments, press Ctrl+Shift+R once so Outlook reloads them.'; listEl.appendChild(e); }
     for (const g of groups) {
       const sep = document.createElement('li');
@@ -656,7 +657,7 @@
         span.textContent = a.name;
         span.title = a.name;
         const ic = document.createElement('i');
-        ic.textContent = '📄'; ic.style.cssText = 'font-style:normal;font-size:11px;flex:none';
+        ic.textContent = blobs.get(a.id) ? '✅' : '⏳'; ic.title = blobs.get(a.id) ? 'Ready to drag' : 'Loading… wait for the tick before dragging'; ic.style.cssText = 'font-style:normal;font-size:11px;flex:none';
         li.append(ic, span);
         if (a.size) {
           const sm = document.createElement('small');
@@ -665,6 +666,7 @@
         }
         li.addEventListener('click', () => { selFile = a.id; render(); });
         li.addEventListener('mouseenter', () => prefetch(a));
+        if (a.size <= 15 * 1048576 && (++preloaded) <= 15) prefetch(a, true);   // preload so a drag never has to wait
         li.addEventListener('dragstart', e => startDrag(e, a));
         listEl.appendChild(li);
       }
