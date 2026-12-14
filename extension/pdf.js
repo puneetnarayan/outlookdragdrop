@@ -63,7 +63,7 @@
       if (b.type === 'rule') { need(10); y -= 4; ops.push(`0.6 w 0.7 G ${M} ${y} m ${PW - M} ${y} l S`); y -= 8; continue; }
       const size = b.type === 'title' ? 15 : 10, bold = b.type === 'title' || b.type === 'head' || !!b.bold, lead = size * 1.35;
       const indent = b.indent || 0;
-      const lines = wrap(b.text || '', size, bold, maxW - indent);
+      const lines = wrap(stripLinks(b.text || ''), size, bold, maxW - indent);   // last safeguard: no web link ever reaches the PDF
       for (const ln of lines) {
         need(lead);
         y -= lead;
