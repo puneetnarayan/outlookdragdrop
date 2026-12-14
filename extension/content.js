@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.3.0';
+  const VERSION = '0.3.1';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -854,7 +854,13 @@
         if (done) return; done = true;
         statusEl.style.color = '#107c10';
         statusEl.textContent = 'Print dialog opened: choose "Save as PDF" as the destination.';
-        setTimeout(() => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (e) { statusEl.style.color = '#a4262c'; statusEl.textContent = 'Could not open the print dialog: ' + e.message; } }, 400);
+        setTimeout(() => {
+          // Chrome proposes the file name from the page title: use the same name as before while printing, then restore Outlook's title.
+          const oldTitle = document.title; document.title = title;
+          const back = () => { if (document.title === title) document.title = oldTitle; };
+          try { fr.contentWindow.addEventListener('afterprint', back); } catch (_) {}
+          setTimeout(back, 120000);
+          try { fr.contentWindow.focus(); fr.contentWindow.print(); back(); } catch (e) { statusEl.style.color = '#a4262c'; statusEl.textContent = 'Could not open the print dialog: ' + e.message; } }, 400);
       };
       fr.src = url;
       document.documentElement.appendChild(fr);
