@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.2.6';
+  const VERSION = '0.3.0';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -777,59 +777,91 @@
     setTimeout(() => { el.style.outline = old; }, 2500);
   }
 
-  async function fetchBody(m) {
-    const path = `/me/messages/${encodeURIComponent(m.id)}?$select=Body`;
-    let r = await restGet(path, 'body', false, 'outlook.body-content-type="text"');
-    if (!r.ok) r = await restGet(path, 'body-html');
+  // ---- print-quality "PDF": a formatted printable page in a hidden frame, then the browser's own print dialog ----
+  const escH = t => String(t == null ? '' : t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  // The frame is sandboxed (no scripts), and this also removes anything executable from the email HTML.
+  const sanitizeHtml = h => String(h || '')
+    .replace(/<(script|iframe|object|embed|form|base|meta|link|applet|title)\b[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<(script|iframe|object|embed|form|base|meta|link|applet|title)\b[^>]*>/gi, '')
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|src|xlink:href|action|formaction)\s*=\s*(["']?)\s*javascript:[^"'>\s]*\2/gi, '$1="#"');
+  async function fetchBodyHtml(m) {
+    const r = await restGet(`/me/messages/${encodeURIComponent(m.id)}?$select=Body`, 'body');
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const b = (await r.json()).Body || {};
-    const txt = /html/i.test(b.ContentType || '') ? window.__oddPdf.htmlToText(b.Content) : String(b.Content || '').replace(/\r/g, '').trim();
-    return window.__oddPdf.stripLinks(txt);   // no web links in the PDF
+    if (/html/i.test(b.ContentType || '')) return sanitizeHtml(b.Content);
+    return '<pre style="white-space:pre-wrap;font:inherit">' + escH(String(b.Content || '').replace(/\r/g, '')) + '</pre>';
   }
-  function messageBlocks(m, body) {
-    const b = [{ type: 'head', text: 'From: ' + personFull(m.from) }, { type: 'text', text: 'To: ' + (m.to.map(personFull).join('; ') || '-') }];
-    if (m.cc.length) b.push({ type: 'text', text: 'Cc: ' + m.cc.map(personFull).join('; ') });
-    b.push({ type: 'text', text: 'Date: ' + (m.dateDisp || m.iso || '') }, { type: 'text', text: 'Subject: ' + m.subject }, { type: 'rule' }, { type: 'text', text: body || '(no text)' });
-    return b;
+  // Pictures embedded in the email (src="cid:…") only exist as attachments: fetch them and inline as data: URIs.
+  async function inlineImages(m, html) {
+    if (!/cid:/i.test(html)) return html;
+    const r = await restGet(`/me/messages/${encodeURIComponent(m.id)}/attachments?$select=Id,ContentId,ContentType&$top=100`, 'inline-images');
+    if (!r.ok) return html;
+    const low = html.toLowerCase(), map = new Map();
+    for (const a of ((await r.json()).value || []).filter(x => x.ContentId).slice(0, 30)) {
+      const id = String(a.ContentId).replace(/[<>]/g, '').toLowerCase();
+      if (!low.includes(id)) continue;
+      const rr = await restGet(`/me/messages/${encodeURIComponent(m.id)}/attachments/${encodeURIComponent(a.Id)}`, null);
+      if (!rr.ok) continue;
+      const j = await rr.json();
+      if (j.ContentBytes) map.set(id, `data:${a.ContentType || 'image/png'};base64,${j.ContentBytes}`);
+    }
+    return html.replace(/\bcid:([^"'\s)>]+)/gi, (x, id) => { let k = id; try { k = decodeURIComponent(id); } catch (_) {} return map.get(k.toLowerCase()) || x; });
   }
-  function saveBytes(bytes, name) {
-    inMine = true;
-    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-    inMine = false;
-    const a = document.createElement('a');
-    a.href = url; a.download = name; a.style.display = 'none';
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  const sentLine = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+  function messageHtml(m, bodyHtml) {
+    const row = (k, v) => v ? `<tr><td class="k">${k}:</td><td>${escH(v)}</td></tr>` : '';
+    return `<section class="msg"><h1>${escH(m.subject)}</h1><table class="hd">${row('From', personFull(m.from))}${row('Sent', sentLine(m.iso))}${row('To', m.to.map(personFull).join('; '))}${row('Cc', m.cc.map(personFull).join('; '))}${row('Subject', m.subject)}</table><div class="bd">${bodyHtml}</div></section>`;
   }
+  let printFrame = null;
   async function downloadPdf(whole) {
     const mail = currentMail();
     statusEl.style.color = '#c25e00';
     if (!mail || !mail.length) { statusEl.textContent = 'No emails loaded yet.'; return; }
-    if (!window.__oddPdf) { statusEl.textContent = 'PDF module missing: reload the extension.'; return; }
     if (!restTok()) { statusEl.textContent = 'Not ready: click on an email in Outlook once, then try again.'; return; }
     const chosen = whole ? mail.slice().reverse() : [mail.find(m => m.id === selId) || mail[0]];   // conversation: oldest first
     btnOne.disabled = btnAll.disabled = true;
     try {
-      statusEl.textContent = 'Preparing PDF…';
-      const blocks = [];
-      if (whole) blocks.push({ type: 'title', text: mail[0].subject }, { type: 'text', text: `Conversation: ${chosen.length} message${chosen.length === 1 ? '' : 's'}` }, { type: 'gap', h: 10 });
-      let i = 0;
-      for (const m of chosen) {
-        const body = await fetchBody(m);
-        if (!whole) blocks.push({ type: 'title', text: m.subject }, { type: 'gap', h: 6 });
-        else { if (i) blocks.push({ type: 'gap', h: 14 }, { type: 'rule' }, { type: 'gap', h: 8 }); blocks.push({ type: 'head', text: `Message ${i + 1} of ${chosen.length}` }); }
-        blocks.push(...messageBlocks(m, body));
-        i++;
-      }
-      const last = chosen[chosen.length - 1];
-      const stamp = (last.iso || '').slice(0, 10);
-      const name = safeName((whole ? 'Conversation' : 'Email') + ' - ' + mail[0].subject).slice(0, 90) + (stamp ? ' - ' + stamp : '') + '.pdf';
-      saveBytes(window.__oddPdf.buildPdf(blocks, 'Outlook Mail Tools'), name);
-      statusEl.style.color = '#107c10';
-      statusEl.textContent = `PDF saved (${chosen.length} message${chosen.length === 1 ? '' : 's'}). Characters outside Western European text show as "?".`;
+      statusEl.textContent = 'Preparing the printable page…';
+      let parts = '';
+      for (const m of chosen) parts += messageHtml(m, await inlineImages(m, await fetchBodyHtml(m)));
+      const title = safeName((whole ? 'Conversation' : 'Email') + ' - ' + mail[0].subject).slice(0, 90) + ((chosen[chosen.length - 1].iso || '').slice(0, 10) ? ' - ' + chosen[chosen.length - 1].iso.slice(0, 10) : '');
+      const doc = `<!doctype html><html><head><meta charset="utf-8"><title>${escH(title)}</title><style>
+        @page{size:A4;margin:14mm}
+        html,body{margin:0;padding:0}
+        body{font:14px "Segoe UI",Arial,sans-serif;color:#000;background:#fff}
+        h1{font-size:20px;font-weight:600;margin:0 0 8px}
+        table.hd{border-collapse:collapse;margin:0 0 10px;font-size:13px}
+        table.hd td{padding:1px 8px 1px 0;vertical-align:top}
+        table.hd td.k{font-weight:600;white-space:nowrap}
+        section.msg{padding:0 0 14px;margin:0 0 14px;border-bottom:2px solid #999}
+        section.msg:last-child{border-bottom:0}
+        .bd{overflow-wrap:anywhere}
+        .bd img{max-width:100%;height:auto}
+        .bd table{max-width:100%}
+      </style></head><body>${parts}</body></html>`;
+      if (printFrame) { try { URL.revokeObjectURL(printFrame.dataset.u); printFrame.remove(); } catch (_) {} }
+      inMine = true;
+      const url = URL.createObjectURL(new Blob([doc], { type: 'text/html' }));
+      inMine = false;
+      const fr = document.createElement('iframe');
+      fr.setAttribute('sandbox', 'allow-same-origin allow-modals');   // no scripts inside the email page
+      fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+      fr.dataset.u = url;
+      printFrame = fr;
+      let done = false;
+      fr.onload = () => {
+        if (done) return; done = true;
+        statusEl.style.color = '#107c10';
+        statusEl.textContent = 'Print dialog opened: choose "Save as PDF" as the destination.';
+        setTimeout(() => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (e) { statusEl.style.color = '#a4262c'; statusEl.textContent = 'Could not open the print dialog: ' + e.message; } }, 400);
+      };
+      fr.src = url;
+      document.documentElement.appendChild(fr);
+      setTimeout(() => { if (!done) { statusEl.style.color = '#a4262c'; statusEl.textContent = 'Outlook blocked the print page. Tell the developer (frame blocked).'; } }, 6000);
     } catch (e) {
       statusEl.style.color = '#a4262c';
-      statusEl.textContent = 'Could not create the PDF: ' + String(e && e.message || e);
+      statusEl.textContent = 'Could not prepare the PDF: ' + String(e && e.message || e);
     } finally { renderMail(); }
   }
 
