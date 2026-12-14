@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Outlook Mail Tools: Attachments & PDF",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "In Outlook on the web: drag attachments to File Explorer, list a conversation's emails with days since today, and download an email or whole conversation as PDF.",
   "content_scripts": [
     {

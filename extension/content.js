@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.2.3';
+  const VERSION = '0.2.4';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -783,7 +783,8 @@
     if (!r.ok) r = await restGet(path, 'body-html');
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const b = (await r.json()).Body || {};
-    return /html/i.test(b.ContentType || '') ? window.__oddPdf.htmlToText(b.Content) : String(b.Content || '').replace(/\r/g, '').trim();
+    const txt = /html/i.test(b.ContentType || '') ? window.__oddPdf.htmlToText(b.Content) : String(b.Content || '').replace(/\r/g, '').trim();
+    return window.__oddPdf.stripLinks(txt);   // no web links in the PDF
   }
   function messageBlocks(m, body) {
     const b = [{ type: 'head', text: 'From: ' + personFull(m.from) }, { type: 'text', text: 'To: ' + (m.to.map(personFull).join('; ') || '-') }];
