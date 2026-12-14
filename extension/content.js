@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.1.18';
+  const VERSION = '0.2.5';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -257,17 +257,19 @@
 
 
   // ---- REST discovery: ask Outlook's own mail API for the selected conversation (exact dates, senders, all file types) ----
-  const restState = { key: null, groups: null, at: 0, busy: false, failAt: 0, steps: [], summary: null };
+  const restState = { key: null, groups: null, mail: null, at: 0, busy: false, failAt: 0, steps: [], summary: null };
   const restTok = () => tokensByHost[location.host] || null;
   const ready = a => (a.rest ? !!restTok() : learned());
   const convKey = () => { const m = location.pathname.match(/\/id\/([^/?#]+)/); if (!m) return null; try { return decodeURIComponent(m[1]); } catch (_) { return m[1]; } };
-  async function restGet(path, step, raw) {
-    const r = await origFetch.call(window, location.origin + '/api/v2.0' + path, { headers: { Authorization: restTok(), Accept: raw ? '*/*' : 'application/json', Prefer: 'IdType="ImmutableId"' } });
+  async function restGet(path, step, raw, extraPrefer) {
+    const r = await origFetch.call(window, location.origin + '/api/v2.0' + path, { headers: { Authorization: restTok(), Accept: raw ? '*/*' : 'application/json', Prefer: 'IdType="ImmutableId"' + (extraPrefer ? ', ' + extraPrefer : '') } });
     if (step) restState.steps.push({ step, status: r.status });
     return r;
   }
   const pad2 = n => String(n).padStart(2, '0');
   const fmtDate = iso => { const d = new Date(iso); if (isNaN(d)) return ''; return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' + d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const fmtDisp = iso => { const d = new Date(iso); if (isNaN(d)) return ''; return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' + pad2(d.getDate()) + '-' + MON[d.getMonth()] + '-' + pad2(d.getFullYear() % 100) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };   // Sat 12-Dec-26 16:50
   async function refreshRest() {
     const key = convKey();
     if (!key || !restTok() || restState.busy) return;
@@ -276,7 +278,7 @@
     if (restState.key === key && !restState.groups && now - restState.failAt < 20000) return;
     restState.busy = true; restState.steps = [];
     try {
-      const sel = '$select=Id,ConversationId,From,ReceivedDateTime,HasAttachments';
+      const sel = '$select=Id,ConversationId,From,ToRecipients,CcRecipients,Subject,ReceivedDateTime,HasAttachments';
       let msgs = [];
       const byConv = async cid => { const r = await restGet(`/me/messages?$filter=${encodeURIComponent("ConversationId eq '" + cid.replace(/'/g, "''") + "'")}&${sel}&$top=100`, 'list-by-conversation'); if (!r.ok) return []; return (await r.json()).value || []; };
       msgs = await byConv(key);
@@ -284,27 +286,30 @@
         const r = await restGet(`/me/messages/${encodeURIComponent(key)}?${sel}`, 'get-message');
         if (r.ok) { const m = await r.json(); msgs = m.ConversationId ? await byConv(m.ConversationId) : []; if (!msgs.length) msgs = [m]; }
       }
-      const groups = [];
+      const groups = [], mail = [];
+      const person = p => { const e = (p && p.EmailAddress) || {}; return { name: e.Name || '', addr: e.Address || '' }; };
       for (const m of msgs) {
-        if (!m.HasAttachments) continue;
-        const r = await restGet(`/me/messages/${encodeURIComponent(m.Id)}/attachments?$select=Id,Name,ContentType,Size,IsInline&$top=100`, 'attachments');
-        if (!r.ok) continue;
-        const items = ((await r.json()).value || []).filter(x => !x.IsInline && x.Name).map(x => ({ id: 'rest:' + m.Id + ':' + x.Id, name: x.Name, contentType: x.ContentType || '', size: x.Size || 0, rest: { mid: m.Id, aid: x.Id } }));
-        if (!items.length) continue;
+        let items = [];
+        if (m.HasAttachments) {
+          const r = await restGet(`/me/messages/${encodeURIComponent(m.Id)}/attachments?$select=Id,Name,ContentType,Size,IsInline&$top=100`, 'attachments');
+          if (r.ok) items = ((await r.json()).value || []).filter(x => !x.IsInline && x.Name).map(x => ({ id: 'rest:' + m.Id + ':' + x.Id, name: x.Name, contentType: x.ContentType || '', size: x.Size || 0, rest: { mid: m.Id, aid: x.Id } }));
+        }
         const sender = ((m.From && m.From.EmailAddress && (m.From.EmailAddress.Name || m.From.EmailAddress.Address)) || '').slice(0, 60);
         const dateText = fmtDate(m.ReceivedDateTime);
-        groups.push({ dateText, sender, label: (dateText || 'Date not detected') + (sender ? ' · ' + sender : ''), items, t: Date.parse(m.ReceivedDateTime) || 0 });
+        mail.push({ id: m.Id, iso: m.ReceivedDateTime, t: Date.parse(m.ReceivedDateTime) || 0, dateText, dateDisp: fmtDisp(m.ReceivedDateTime), from: person(m.From), to: (m.ToRecipients || []).map(person), cc: (m.CcRecipients || []).map(person), subject: m.Subject || '(no subject)', attCount: items.length });
+        if (items.length) groups.push({ dateText, sender, label: (dateText || 'Date not detected') + (sender ? ' · ' + sender : ''), items, t: Date.parse(m.ReceivedDateTime) || 0 });
       }
+      { const seenM = new Set(); const u = mail.filter(x => { const sig = x.from.addr + '|' + x.iso + '|' + x.subject; if (seenM.has(sig)) return false; seenM.add(sig); return true; }); mail.length = 0; mail.push(...u); }
       // The same message can sit in Inbox and Sent Items (e.g. mail to yourself): keep one copy per sender+time+file set.
       const seen = new Set();
       const uniq = groups.filter(g => { const sig = g.sender + '|' + g.dateText + '|' + g.items.map(i => i.name + ':' + i.size).sort().join(','); if (seen.has(sig)) return false; seen.add(sig); return true; });
       groups.length = 0; groups.push(...uniq);
       restState.key = key; restState.at = Date.now();
-      restState.groups = groups;
+      restState.groups = groups; restState.mail = mail;
       restState.summary = { messages: msgs.length, groupsWithFiles: groups.length, files: groups.reduce((n, g) => n + g.items.length, 0) };
-      if (!msgs.length) { restState.groups = null; restState.failAt = Date.now(); }
+      if (!msgs.length) { restState.groups = null; restState.mail = null; restState.failAt = Date.now(); }
     } catch (e) {
-      restState.key = key; restState.groups = null; restState.failAt = Date.now(); restState.steps.push({ step: 'error', status: String(e && e.message || e).slice(0, 80) });
+      restState.key = key; restState.groups = null; restState.mail = null; restState.failAt = Date.now(); restState.steps.push({ step: 'error', status: String(e && e.message || e).slice(0, 80) });
     } finally { restState.busy = false; schedule(); }
   }
   async function fetchRestBlob(a) {
@@ -361,14 +366,14 @@
 
   // dragstart must be synchronous, so the bytes are fetched ahead (on hover).
   const failedAt = new Map();
-  function prefetch(a) {
+  function prefetch(a, quiet) {
     if (blobs.has(a.id)) return;
-    if (!ready(a)) { if (statusEl) { statusEl.style.color = '#c25e00'; statusEl.textContent = HINT; } return; }
+    if (!ready(a)) { if (quiet) return; if (statusEl) { statusEl.style.color = '#c25e00'; statusEl.textContent = HINT; } return; }
     if (Date.now() - (failedAt.get(a.id) || 0) < 30000) return;   // don't hammer the server after a failure
     blobs.set(a.id, null);
-    fetchBlob(a).then(b => { inMine = true; try { blobs.set(a.id, URL.createObjectURL(b)); } finally { inMine = false; } log('ready', a.name); })
+    fetchBlob(a).then(b => { inMine = true; try { blobs.set(a.id, URL.createObjectURL(b)); } finally { inMine = false; } log('ready', a.name); schedule(); })
       .catch(err => { blobs.delete(a.id); failedAt.set(a.id, Date.now()); log('prefetch failed', a.name, err.message);
-        if (statusEl) { statusEl.style.color = '#a4262c'; statusEl.textContent = `Could not fetch "${a.name}" (${err.message}).`; } });
+        if (statusEl && !quiet) { statusEl.style.color = '#a4262c'; statusEl.textContent = `Could not fetch "${a.name}" (${err.message}).`; } });
   }
 
   function startDrag(e, a) {
@@ -389,6 +394,7 @@
   // ---------- 2. panel ----------
 
   let tipEl, tglRef, host, root, listEl, statusEl, pill, open = false, timer = null;
+  let bodyEl, selFile = null, mailWrap, mailBody, mailMsg, btnOne, btnAll, selId = null, selKey = null;
 
   function build() {
     host = document.createElement('div');
@@ -396,48 +402,100 @@
     root = host.attachShadow({ mode: 'open' });
     const h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); kids.forEach(k => e.append(k)); return e; };
     root.append(h('style', { textContent: `
-        *{box-sizing:border-box;font:13px "Segoe UI",system-ui,sans-serif}
-        .pill{background:#ff8c00;color:#fff;border:2px solid #fff;border-radius:16px;padding:8px 14px;font-size:10px;font-weight:700;cursor:pointer;box-shadow:0 2px 8px #0007}
-        .card{min-width:340px;width:max-content;max-width:calc(100vw - 48px);background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px #0005;overflow:hidden}
-        .hd{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#ff8c00;color:#fff;font-size:16px}
-        .hd button{background:none;border:0;color:#fff;cursor:pointer;font-size:16px}
+        *{box-sizing:border-box;font:13px "Segoe UI",system-ui,sans-serif;font-weight:400}
+        button{cursor:pointer;color:#000;background:#fff2a8;border:1px solid #000;border-radius:4px;padding:3px 9px;font-size:12px;line-height:1.3;white-space:nowrap}
+        button:hover:not(:disabled){background:#ffdcb8}
+        button:disabled{opacity:.45;cursor:default}
+        .pill{border:2px solid #000;border-radius:16px;padding:6px 12px;font-size:11px;box-shadow:0 2px 8px #0007}
+        .card{position:relative;display:flex;flex-direction:column;min-width:340px;width:max-content;max-width:calc(100vw - 48px);max-height:calc(100vh - 48px);background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px #0005;overflow:hidden}
+        .grip{position:absolute;left:3px;top:3px;width:14px;height:14px;cursor:nwse-resize;z-index:3;border-top:3px solid #000;border-left:3px solid #000;border-radius:6px 0 0 0;opacity:.55}
+        .grip:hover{opacity:1}
+        .hd{flex:none;display:flex;justify-content:space-between;align-items:center;padding:8px 10px 8px 22px;background:#fff2a8;color:#000;font-size:16px}
+        .hd b{font-weight:400}
+        .hd .x{background:none;border:0;font-size:30px;line-height:1;padding:0 10px;border-radius:4px}
+        .body{flex:1;min-height:0;overflow:auto}
+        .mail{padding:8px 8px 0}
+        .mtw{max-height:200px;overflow:auto;border:1px solid #ddd;border-radius:5px}
+        table{border-collapse:collapse;width:100%}
+        th{position:sticky;top:0;background:#fff2a8;color:#000;font-size:11px;text-align:left;padding:5px 8px;white-space:nowrap}
+        td{font-size:11px;padding:4px 8px;white-space:nowrap;border-top:1px solid #eee;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+        td.n,th.n{text-align:right}
+        tbody tr{cursor:pointer}
+        tbody tr:hover{background:#ffdcb8}
+        tbody tr.sel,tbody tr.sel:hover{background:#ffc58a}
+        .bar{display:flex;flex-wrap:nowrap;gap:6px;padding:8px 0;overflow-x:auto}
+        .mmsg{color:#666;font-size:11px;padding:4px 2px}
+        h4{margin:4px 14px 0;font-size:12px;font-weight:400}
         ul{list-style:none;margin:0;padding:6px;max-height:300px;overflow:auto}
-        li{padding:5px 8px;border-radius:5px;cursor:grab;display:flex;gap:6px;align-items:flex-start;user-select:none}
-        li:hover{background:#fff1e0}
+        li{padding:4px 8px;border-radius:5px;cursor:grab;display:flex;gap:6px;align-items:flex-start;user-select:none}
+        li:hover{background:#ffdcb8}
+        li.sel,li.sel:hover{background:#ffc58a}
         li span{flex:1;white-space:nowrap;font-size:11px;line-height:1.3}
-        li small{color:#666;font-size:10px;white-space:nowrap;margin-top:1px}
-        li.sep{cursor:default;align-items:center;gap:6px;padding:8px 2px 2px;color:#c25e00}
+        li small{color:#444;font-size:10px;white-space:nowrap;margin-top:1px}
+        li.sep{cursor:default;align-items:center;gap:6px;padding:8px 2px 2px;color:#000}
         li.sep:hover{background:none}
-        li.sep .line{flex:1;height:1px;background:#f0b070;min-width:8px}
-        li.sep span{flex:none;white-space:nowrap;text-align:center;font-size:10px;font-weight:700;line-height:1.25}
-        li.sep button{flex:none;font-size:10px;padding:2px 7px;border:1px solid #ff8c00;background:#fff;color:#c25e00;border-radius:4px;cursor:pointer}
-        .ft{padding:8px;border-top:1px solid #ddd}
-        .ft button{width:100%;padding:9px;border:2px solid #ff8c00;background:#fff;color:#c25e00;font-weight:600;border-radius:5px;cursor:pointer}
+        li.sep .line{flex:1;height:1px;background:#e3d68a;min-width:8px}
+        li.sep span{flex:none;white-space:nowrap;text-align:center;font-size:10px;line-height:1.25}
+        li.sep button{flex:none;font-size:10px;padding:1px 7px}
+        .ft{padding:4px 8px 6px;border-top:1px solid #ddd;display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+        .ft .row{display:flex;gap:6px;flex-wrap:wrap}
+        .ft .more{background:none;border:0;font-size:16px;line-height:1;padding:0 8px}
+        .ft .more:hover{background:#ffdcb8}
         .st{padding:0 10px 8px;color:#a4262c;font-size:12px}
-        .tip{padding:6px 12px;color:#555;font-size:12px}
+        .tip{padding:4px 12px;color:#555;font-size:12px}
       ` }));
     pill = h('button', { className: 'pill' });
     listEl = h('ul');
     statusEl = h('div', { className: 'st' });
     const closeBtn = h('button', { className: 'x', title: 'Close', textContent: '×' });
-    const allBtn = h('button', { className: 'all', textContent: 'Save all (a sub-folder per message)…' });
+    const allBtn = h('button', { className: 'all', textContent: 'Save all (sub-folder per message)' });
     const toggleBtn = h('button', { className: 'all', textContent: 'Show all loaded files' });
-    toggleBtn.style.marginTop = '6px';
     toggleBtn.onclick = () => { showAll = !showAll; render(); };
     tglRef = toggleBtn;
     const diagBtn = h('button', { className: 'all', textContent: 'Copy diagnostics' });
-    diagBtn.style.marginTop = '6px';
     const recBtn = h('button', { className: 'all', textContent: 'Record Outlook download (90s)' });
-    recBtn.style.marginTop = '6px';
-    const card = h('div', { className: 'card' },
-      h('div', { className: 'hd' }, h('b', { textContent: 'Attachments  v' + VERSION }), closeBtn),
-      (tipEl = h('div', { className: 'tip', textContent: 'Drag a file into an open File Explorer window.' })),
-      listEl,
-      h('div', { className: 'ft' }, allBtn, toggleBtn, diagBtn, recBtn),
-      statusEl);
+    mailBody = h('tbody');
+    mailMsg = h('div', { className: 'mmsg' });
+    mailWrap = h('div', { className: 'mtw' }, h('table', {}, h('thead', {}, h('tr', {}, ...[['Date & time', ''], ['From', ''], ['To', ''], ['Email subject', ''], ['Attachments', 'n'], ['Days since today', 'n']].map(([t, c]) => h('th', { textContent: t, className: c })))), mailBody));
+    btnOne = h('button', { textContent: 'Download selected email (PDF)' });
+    btnAll = h('button', { textContent: 'Download whole conversation (PDF)' });
+    btnOne.onclick = () => downloadPdf(false);
+    btnAll.onclick = () => downloadPdf(true);
+    const moreBox = h('div', { className: 'row' }, diagBtn, recBtn);
+    moreBox.style.display = 'none';
+    const moreBtn = h('button', { className: 'more', title: 'More tools (diagnostics)', textContent: '\u25BE' });
+    moreBtn.onclick = () => { const o = moreBox.style.display === 'none'; moreBox.style.display = o ? '' : 'none'; moreBtn.textContent = o ? '\u25B4' : '\u25BE'; };
+    const grip = h('div', { className: 'grip', title: 'Drag to resize' });
+    const card = h('div', { className: 'card' }, grip,
+      h('div', { className: 'hd' }, h('b', { textContent: 'Outlook Mail Tools  v' + VERSION + ' by Puneet Narayan' }), closeBtn),
+      (bodyEl = h('div', { className: 'body' },
+        h('div', { className: 'mail' }, mailWrap, mailMsg, h('div', { className: 'bar' }, btnOne, btnAll, allBtn, toggleBtn)),
+        h('h4', { textContent: 'Attachments' }),
+        (tipEl = h('div', { className: 'tip', textContent: 'Drag a file into an open File Explorer window.' })),
+        listEl,
+        h('div', { className: 'ft' }, moreBtn, moreBox),
+        statusEl)));
+    // resizable: the panel is anchored bottom-right, so the top-left grip grows it up and to the left
+    const SKEY = 'odd.size';
+    const applySize = (w, hgt) => {
+      w = Math.max(340, Math.min(w, innerWidth - 48)); hgt = Math.max(220, Math.min(hgt, innerHeight - 48));
+      card.style.width = w + 'px'; card.style.height = hgt + 'px';
+      mailWrap.style.maxHeight = Math.max(80, Math.round(hgt * 0.38)) + 'px';
+      listEl.style.maxHeight = Math.max(80, Math.round(hgt * 0.3)) + 'px';
+      return [w, hgt];
+    };
+    try { const sv = JSON.parse(localStorage.getItem(SKEY) || 'null'); if (sv && sv.w && sv.h) applySize(sv.w, sv.h); } catch (_) {}
+    grip.addEventListener('pointerdown', e => {
+      e.preventDefault(); grip.setPointerCapture(e.pointerId);
+      const r = card.getBoundingClientRect(), x0 = e.clientX, y0 = e.clientY;
+      const mv = ev => applySize(r.width + (x0 - ev.clientX), r.height + (y0 - ev.clientY));
+      const up = ev => { grip.removeEventListener('pointermove', mv); grip.removeEventListener('pointerup', up);
+        const [w, hgt] = mv(ev); try { localStorage.setItem(SKEY, JSON.stringify({ w, h: hgt })); } catch (_) {} };
+      grip.addEventListener('pointermove', mv); grip.addEventListener('pointerup', up);
+    });
     card.style.display = 'none';
     root.append(pill, card);
-    const toggle = v => { open = v; card.style.display = v ? '' : 'none'; pill.style.display = v ? 'none' : ''; };
+    const toggle = v => { open = v; if (v) renderMail(); card.style.display = v ? '' : 'none'; pill.style.display = v ? 'none' : ''; };
     pill.onclick = () => toggle(true);
     closeBtn.onclick = () => toggle(false);
     allBtn.onclick = () => saveAll(buildGroups().groups);
@@ -575,11 +633,13 @@
   }
   function renderInner() {
     if (!host) build();
+    renderMail();
     const { groups, total, source } = buildGroups();
     tipEl.textContent = 'Drag a file into an open File Explorer window. Source: ' + (source === 'rest' ? 'Outlook mail service' : 'page scan');
     tglRef.textContent = showAll ? `Showing all loaded files (${known.size}). Click to show only this email` : `Show all loaded files (${known.size})`;
     pill.textContent = total ? `📎 ${total} attachment${total === 1 ? '' : 's'} – drag me` : '📎 Attachments: none detected';
     listEl.textContent = '';
+    let preloaded = 0;
     if (!total) { const e = document.createElement('li'); e.style.cssText = 'cursor:default;color:#666;font-size:11px'; e.textContent = known.size ? 'No attachments from the selected email are on screen. Use "Show all loaded files" if you expect some.' : 'No attachments seen yet. If this email has attachments, press Ctrl+Shift+R once so Outlook reloads them.'; listEl.appendChild(e); }
     for (const g of groups) {
       const sep = document.createElement('li');
@@ -594,23 +654,185 @@
       for (const a of g.items) {
         const li = document.createElement('li');
         li.draggable = true;
+        if (selFile === a.id) li.className = 'sel';
         const span = document.createElement('span');
         span.textContent = a.name;
         span.title = a.name;
         const ic = document.createElement('i');
-        ic.textContent = '📄'; ic.style.cssText = 'font-style:normal;font-size:11px;flex:none';
+        ic.textContent = blobs.get(a.id) ? '✅' : '⏳'; ic.title = blobs.get(a.id) ? 'Ready to drag' : 'Loading… wait for the tick before dragging'; ic.style.cssText = 'font-style:normal;font-size:11px;flex:none';
         li.append(ic, span);
         if (a.size) {
           const sm = document.createElement('small');
           sm.textContent = a.size > 1048576 ? (a.size / 1048576).toFixed(1) + ' MB' : Math.ceil(a.size / 1024) + ' KB';
           li.append(sm);
         }
+        li.addEventListener('click', () => { selFile = a.id; render(); });
         li.addEventListener('mouseenter', () => prefetch(a));
+        if (a.size <= 15 * 1048576 && (++preloaded) <= 15) prefetch(a, true);   // preload so a drag never has to wait
         li.addEventListener('dragstart', e => startDrag(e, a));
         listEl.appendChild(li);
       }
     }
   }
+  // ---------- 2b. email table + PDF export ----------
+
+  const daysSince = t => { const a = new Date(t), n = new Date(); return Math.round((new Date(n.getFullYear(), n.getMonth(), n.getDate()) - new Date(a.getFullYear(), a.getMonth(), a.getDate())) / 864e5); };
+  const personShort = p => p.name || p.addr || '';
+  const personFull = p => (p.name && p.addr && p.name !== p.addr ? `${p.name} <${p.addr}>` : (p.name || p.addr || ''));
+  const currentMail = () => (restState.mail && restState.key === convKey() ? restState.mail.slice().sort((a, b) => b.t - a.t) : null);   // newest first
+
+  function renderMail() {
+    if (!mailBody) return;
+    const mail = currentMail();
+    if (selKey !== restState.key) { selKey = restState.key; selId = null; }       // another conversation opened: reset selection
+    if (mail && mail.length && !mail.some(m => m.id === selId)) selId = mail[0].id;  // default: newest message
+    const top = mailWrap.scrollTop;
+    mailBody.textContent = '';
+    mailMsg.textContent = '';
+    if (!mail || !mail.length) {
+      mailMsg.textContent = convKey() ? 'Loading emails of this conversation… (if this stays, click once on the email in Outlook)' : 'Open an email conversation in Outlook to see its messages here.';
+    } else {
+      for (const m of mail) {
+        const tr = document.createElement('tr');
+        if (m.id === selId) tr.className = 'sel';
+        const cells = [[m.dateDisp || ''], [personShort(m.from), personFull(m.from)], [m.to.map(personShort).join('; '), m.to.map(personFull).join('; ')], [m.subject], [String(m.attCount), '', 'n'], [String(daysSince(m.t)), '', 'n']];
+        for (const [txt, title, cls] of cells) { const td = document.createElement('td'); td.textContent = txt; td.title = title || txt; if (cls) td.className = cls; tr.appendChild(td); }
+        tr.addEventListener('click', () => { selId = m.id; renderMail(); goToMail(m); });
+        mailBody.appendChild(tr);
+      }
+    }
+    mailWrap.scrollTop = top;
+    if (btnOne) { btnOne.disabled = !(mail && mail.length); btnAll.disabled = !(mail && mail.length); }
+  }
+
+  // Bring the clicked email into view in Outlook's reading pane, positioned at the top third.
+  // Outlook only renders the messages near the scroll position, so if the header is not on the page the pane is
+  // scrolled step by step (towards where that date should be) until it appears.
+  let goToken = 0;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const visibleEl = p => { const e = p.n.nodeType === 3 ? p.n.parentElement : p.n; return e && e.getClientRects().length ? e : null; };
+  function scrollParent(el) {
+    for (let x = el && el.parentElement; x && x !== document.body; x = x.parentElement) {
+      try { const o = getComputedStyle(x).overflowY; if (/(auto|scroll)/.test(o) && x.scrollHeight > x.clientHeight + 5) return x; } catch (_) {}
+    }
+    return null;
+  }
+  const headerTime = v => Date.parse(v.replace(/^[a-z]+,?\s+/i, '').replace(/\s+/, 'T'));
+  // Outlook's message LIST (left) also carries the same date text; only the reading pane is wanted.
+  const LISTROLE = '[role="listbox"],[role="option"],[role="grid"],[role="treegrid"],[role="gridcell"]';
+  const inList = el => !!(el.closest && el.closest(LISTROLE));
+  function renderedHeaders() {
+    const all = [];
+    for (const p of scanPieces()) {
+      if (!p.attr || !DATE_RES[0].test(p.v)) continue;
+      const el = visibleEl(p), t = headerTime(p.v);
+      if (el && !isNaN(t) && !inList(el)) all.push({ el, t, y: el.getBoundingClientRect().top, cont: scrollParent(el) });
+    }
+    // several scrolling areas may carry dates: the reading pane is the widest one
+    let best = null;
+    for (const h of all) if (h.cont && (!best || h.cont.clientWidth > best.clientWidth)) best = h.cont;
+    return { cont: best, headers: best ? all.filter(h => h.cont === best) : all };
+  }
+  async function goToMail(m) {
+    const my = ++goToken;
+    const want = norm(m.dateText || '');
+    if (!want) return;
+    const say = (txt, color) => { statusEl.style.color = color || '#c25e00'; statusEl.textContent = txt; };
+    let cont = renderedHeaders().cont;
+    const find = () => { const p = scanPieces().filter(x => x.nv === want).map(visibleEl).filter(e => e && !inList(e) && (!cont || scrollParent(e) === cont)); return p[0] || null; };
+    let el = find();
+    if (!el) {
+      cont = renderedHeaders().cont;
+      if (!cont) { say('That email is not on screen in Outlook (open the conversation, then click the row again).'); return; }
+      say('Searching for that email in Outlook…');
+      let dir = -1, flipped = false;
+      for (let i = 0; i < 40 && my === goToken; i++) {
+        const hs = renderedHeaders().headers.sort((a, b) => a.y - b.y);
+        if (hs.length >= 2 && hs[0].t !== hs[hs.length - 1].t) {
+          const asc = hs[0].t < hs[hs.length - 1].t;                    // older messages at the top?
+          const older = m.t < Math.min(...hs.map(h => h.t)), newer = m.t > Math.max(...hs.map(h => h.t));
+          if (older || newer) dir = (older === asc) ? -1 : 1;
+        }
+        const before = cont.scrollTop;
+        cont.scrollTop = before + dir * Math.max(120, cont.clientHeight * 0.8);
+        await sleep(300);
+        if (my !== goToken) return;
+        el = find();
+        if (el) break;
+        if (Math.abs(cont.scrollTop - before) < 2) { if (flipped) break; flipped = true; dir = -dir; }
+      }
+      if (!el) { say('Could not find that email in Outlook. Scroll the conversation manually and click the row again.'); return; }
+    }
+    statusEl.textContent = '';
+    for (let i = 0, x = el; i < 12 && x; i++, x = x.parentElement) {
+      if (x.getAttribute && x.getAttribute('aria-expanded') === 'false') { x.click(); break; }
+    }
+    await sleep(300);
+    if (my !== goToken) return;
+    el = find() || el;
+    cont = scrollParent(el);
+    if (cont) cont.scrollTo({ top: cont.scrollTop + (el.getBoundingClientRect().top - cont.getBoundingClientRect().top) - cont.clientHeight / 3, behavior: 'smooth' });
+    else el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    const old = el.style.outline; el.style.outline = '3px solid #ff9500'; el.style.outlineOffset = '2px';
+    setTimeout(() => { el.style.outline = old; }, 2500);
+  }
+
+  async function fetchBody(m) {
+    const path = `/me/messages/${encodeURIComponent(m.id)}?$select=Body`;
+    let r = await restGet(path, 'body', false, 'outlook.body-content-type="text"');
+    if (!r.ok) r = await restGet(path, 'body-html');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const b = (await r.json()).Body || {};
+    const txt = /html/i.test(b.ContentType || '') ? window.__oddPdf.htmlToText(b.Content) : String(b.Content || '').replace(/\r/g, '').trim();
+    return window.__oddPdf.stripLinks(txt);   // no web links in the PDF
+  }
+  function messageBlocks(m, body) {
+    const b = [{ type: 'head', text: 'From: ' + personFull(m.from) }, { type: 'text', text: 'To: ' + (m.to.map(personFull).join('; ') || '-') }];
+    if (m.cc.length) b.push({ type: 'text', text: 'Cc: ' + m.cc.map(personFull).join('; ') });
+    b.push({ type: 'text', text: 'Date: ' + (m.dateDisp || m.iso || '') }, { type: 'text', text: 'Subject: ' + m.subject }, { type: 'rule' }, { type: 'text', text: body || '(no text)' });
+    return b;
+  }
+  function saveBytes(bytes, name) {
+    inMine = true;
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    inMine = false;
+    const a = document.createElement('a');
+    a.href = url; a.download = name; a.style.display = 'none';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  async function downloadPdf(whole) {
+    const mail = currentMail();
+    statusEl.style.color = '#c25e00';
+    if (!mail || !mail.length) { statusEl.textContent = 'No emails loaded yet.'; return; }
+    if (!window.__oddPdf) { statusEl.textContent = 'PDF module missing: reload the extension.'; return; }
+    if (!restTok()) { statusEl.textContent = 'Not ready: click on an email in Outlook once, then try again.'; return; }
+    const chosen = whole ? mail.slice().reverse() : [mail.find(m => m.id === selId) || mail[0]];   // conversation: oldest first
+    btnOne.disabled = btnAll.disabled = true;
+    try {
+      statusEl.textContent = 'Preparing PDF…';
+      const blocks = [];
+      if (whole) blocks.push({ type: 'title', text: mail[0].subject }, { type: 'text', text: `Conversation: ${chosen.length} message${chosen.length === 1 ? '' : 's'}` }, { type: 'gap', h: 10 });
+      let i = 0;
+      for (const m of chosen) {
+        const body = await fetchBody(m);
+        if (!whole) blocks.push({ type: 'title', text: m.subject }, { type: 'gap', h: 6 });
+        else { if (i) blocks.push({ type: 'gap', h: 14 }, { type: 'rule' }, { type: 'gap', h: 8 }); blocks.push({ type: 'head', text: `Message ${i + 1} of ${chosen.length}` }); }
+        blocks.push(...messageBlocks(m, body));
+        i++;
+      }
+      const last = chosen[chosen.length - 1];
+      const stamp = (last.iso || '').slice(0, 10);
+      const name = safeName((whole ? 'Conversation' : 'Email') + ' - ' + mail[0].subject).slice(0, 90) + (stamp ? ' - ' + stamp : '') + '.pdf';
+      saveBytes(window.__oddPdf.buildPdf(blocks, 'Outlook Mail Tools'), name);
+      statusEl.style.color = '#107c10';
+      statusEl.textContent = `PDF saved (${chosen.length} message${chosen.length === 1 ? '' : 's'}). Characters outside Western European text show as "?".`;
+    } catch (e) {
+      statusEl.style.color = '#a4262c';
+      statusEl.textContent = 'Could not create the PDF: ' + String(e && e.message || e);
+    } finally { renderMail(); }
+  }
+
   // Show the pill as soon as the page loads, even before anything is detected.
   function init() { if (document.documentElement) render(); else setTimeout(init, 50); }
   init();
@@ -683,7 +905,7 @@
   const saveOne = g => runSave(g.items, [{ g: null, list: g.items }]);                                       // just this message, flat
 
   // Debug helpers for testing in the console.
-  window.__odd = { failures, requests, get hasToken() { return !!authHeader; }, known, get latest() { return latestBatch; }, getCanary, attachmentUrl, ingest };
+  window.__odd = { rest: restState, failures, requests, get hasToken() { return !!authHeader; }, known, get latest() { return latestBatch; }, getCanary, attachmentUrl, ingest };
 
   // Re-evaluate when the user opens another message.
   new MutationObserver(schedule).observe(document, { childList: true, subtree: true });
