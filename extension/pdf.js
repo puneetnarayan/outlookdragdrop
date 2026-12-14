@@ -118,6 +118,7 @@
   // Remove web links from text (PDF bodies): "name<https://safelinks...>" keeps "name"; bare URLs are dropped.
   function stripLinks(t) {
     return String(t || '')
+      .replace(/\[\s*cid:[^\]]*\]|<\s*cid:[^>]*>/gi, '')   // inline-picture placeholders such as [cid:image001.png@01DC...]
       .replace(/<\s*(?:https?|ftp):\/\/[^>]*>/gi, '')
       .replace(/\b(?:https?|ftp):\/\/[^\s<>"')\]]+/gi, '')
       .replace(/\(\s*\)|\[\s*\]/g, '')
