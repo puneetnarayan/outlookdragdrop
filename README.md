@@ -2,7 +2,7 @@
 
 Drag attachments from **Outlook on the web** straight into **File Explorer or the desktop**, instead of using each attachment's Download menu.
 
-Current version: **0.2.6**. Works in the browser and in the installed Outlook web app (PWA).
+Current version: **0.3.2**. Works in the browser and in the installed Outlook web app (PWA).
 
 ## Install (developer mode)
 
@@ -16,8 +16,8 @@ To update: remove the old extension, unzip the new version into a **new** folder
 ## Use
 
 - A pastel-yellow pill (black text) appears at the bottom right. Click it to open the panel.
-- The top of the panel is a table of the open conversation's emails (newest first): date & time, From, To, subject, number of attachments, days since today. It refreshes when you open another conversation. Click a row to select an email: its attachments scroll to the top of the attachment list and turn light orange. Click an attachment (or a message line in the list) and its email row scrolls to the top of the table and turns light orange.
-- **Download selected email (PDF)** saves the selected row (header + body text). **Download whole conversation (PDF)** saves all messages, oldest first. PDFs are text only (no attachments, images or web links); characters outside Western European text print as "?".
+- The top of the panel is a table of the open conversation's emails (newest first): date & time, From, To, subject, number of attachments, days since today. It refreshes when you open another conversation. Click a row to select an email.
+- **Download selected email (PDF)** and **Download whole conversation (PDF)** open the browser's print dialog with a print-quality page (formatted body, tables, pictures; whole conversation oldest first). Choose **Save as PDF** as the destination. The suggested file name comes from the subject.
 - Select an email conversation. The panel lists its attachments, grouped per message with date and sender, in the order Outlook shows them.
 - **Drag** a row into an open File Explorer window or onto the desktop. Hover the row for a second first so the file is preloaded.
 - **Save** on a message header saves that message's files into a folder you pick. **Save all** creates one sub-folder per message.
@@ -26,7 +26,7 @@ To update: remove the old extension, unzip the new version into a **new** folder
 
 ## How it works
 
-- PDFs are built in the browser by `pdf.js` (no libraries). The email list and bodies come from Outlook's own `/api/v2.0` mail API, using the signed-in session. This is unofficial and was tested only against a mock, not a live tenant.
+- The printable page is built in a script-free sandboxed frame from the email's own HTML. The email list and bodies come from Outlook's own `/api/v2.0` mail API, using the signed-in session. This is unofficial and was tested only against a mock, not a live tenant.
 
 - A content script runs in the page and reuses the signed-in user's own Outlook session; there is no app registration and the manifest requests no permissions.
 - Attachments are listed through Outlook's own mail service (`/api/v2.0`) for the selected conversation. If that is unavailable it falls back to scanning the page and the requests Outlook itself makes.
