@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.3.2';
+  const VERSION = '0.3.3';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -767,6 +767,7 @@
     render();
     const tr = mailBody.querySelector('tr.hl');
     if (tr) { statusEl.textContent = ''; toTop(mailWrap, tr, (mailWrap.querySelector('thead') || {}).offsetHeight || 0); }
+    if (m) goToMail(m);                           // also bring that email into view in Outlook's conversation
   }
 
   async function goToMail(m) {
