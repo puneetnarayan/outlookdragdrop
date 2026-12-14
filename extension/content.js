@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.3.1';
+  const VERSION = '0.3.2';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -297,7 +297,7 @@
         const sender = ((m.From && m.From.EmailAddress && (m.From.EmailAddress.Name || m.From.EmailAddress.Address)) || '').slice(0, 60);
         const dateText = fmtDate(m.ReceivedDateTime);
         mail.push({ id: m.Id, iso: m.ReceivedDateTime, t: Date.parse(m.ReceivedDateTime) || 0, dateText, dateDisp: fmtDisp(m.ReceivedDateTime), from: person(m.From), to: (m.ToRecipients || []).map(person), cc: (m.CcRecipients || []).map(person), subject: m.Subject || '(no subject)', attCount: items.length });
-        if (items.length) groups.push({ dateText, sender, label: (dateText || 'Date not detected') + (sender ? ' · ' + sender : ''), items, t: Date.parse(m.ReceivedDateTime) || 0 });
+        if (items.length) groups.push({ mid: m.Id, dateText, sender, label: (dateText || 'Date not detected') + (sender ? ' · ' + sender : ''), items, t: Date.parse(m.ReceivedDateTime) || 0 });
       }
       { const seenM = new Set(); const u = mail.filter(x => { const sig = x.from.addr + '|' + x.iso + '|' + x.subject; if (seenM.has(sig)) return false; seenM.add(sig); return true; }); mail.length = 0; mail.push(...u); }
       // The same message can sit in Inbox and Sent Items (e.g. mail to yourself): keep one copy per sender+time+file set.
@@ -394,7 +394,7 @@
   // ---------- 2. panel ----------
 
   let tipEl, tglRef, host, root, listEl, statusEl, pill, open = false, timer = null;
-  let bodyEl, selFile = null, mailWrap, mailBody, mailMsg, btnOne, btnAll, selId = null, selKey = null;
+  let bodyEl, noteMsg = '', hlMailId = null, hlGroupKey = null, selFile = null, mailWrap, mailBody, mailMsg, btnOne, btnAll, selId = null, selKey = null;
 
   function build() {
     host = document.createElement('div');
@@ -423,6 +423,7 @@
         tbody tr{cursor:pointer}
         tbody tr:hover{background:#ffdcb8}
         tbody tr.sel,tbody tr.sel:hover{background:#ffc58a}
+        tbody tr.hl,tbody tr.hl:hover{background:#ffdcb8}
         .bar{display:flex;flex-wrap:nowrap;gap:6px;padding:8px 0;overflow-x:auto}
         .mmsg{color:#666;font-size:11px;padding:4px 2px}
         h4{margin:4px 14px 0;font-size:12px;font-weight:400}
@@ -430,6 +431,8 @@
         li{padding:4px 8px;border-radius:5px;cursor:grab;display:flex;gap:6px;align-items:flex-start;user-select:none}
         li:hover{background:#ffdcb8}
         li.sel,li.sel:hover{background:#ffc58a}
+        li.hl,li.hl:hover,li.sep.hl:hover{background:#ffdcb8}
+        li.sep.hl{background:#ffdcb8}
         li span{flex:1;white-space:nowrap;font-size:11px;line-height:1.3}
         li small{color:#444;font-size:10px;white-space:nowrap;margin-top:1px}
         li.sep{cursor:default;align-items:center;gap:6px;padding:8px 2px 2px;color:#000}
@@ -638,12 +641,14 @@
     tipEl.textContent = 'Drag a file into an open File Explorer window. Source: ' + (source === 'rest' ? 'Outlook mail service' : 'page scan');
     tglRef.textContent = showAll ? `Showing all loaded files (${known.size}). Click to show only this email` : `Show all loaded files (${known.size})`;
     pill.textContent = total ? `📎 ${total} attachment${total === 1 ? '' : 's'} – drag me` : '📎 Attachments: none detected';
+    const keepScroll = listEl.scrollTop;
     listEl.textContent = '';
     let preloaded = 0;
     if (!total) { const e = document.createElement('li'); e.style.cssText = 'cursor:default;color:#666;font-size:11px'; e.textContent = known.size ? 'No attachments from the selected email are on screen. Use "Show all loaded files" if you expect some.' : 'No attachments seen yet. If this email has attachments, press Ctrl+Shift+R once so Outlook reloads them.'; listEl.appendChild(e); }
     for (const g of groups) {
       const sep = document.createElement('li');
-      sep.className = 'sep';
+      sep.className = 'sep' + (hlGroupKey && hlGroupKey === groupKey(g) ? ' hl' : '');
+      const gHl = !!(hlGroupKey && hlGroupKey === groupKey(g));
       const l1 = document.createElement('div'), l2 = document.createElement('div'), lab = document.createElement('span'), sv = document.createElement('button');
       l1.className = l2.className = 'line';
       lab.textContent = g.label; lab.title = g.label;
@@ -654,7 +659,7 @@
       for (const a of g.items) {
         const li = document.createElement('li');
         li.draggable = true;
-        if (selFile === a.id) li.className = 'sel';
+        li.className = (selFile === a.id ? 'sel' : '') + (gHl ? ' hl' : '');
         const span = document.createElement('span');
         span.textContent = a.name;
         span.title = a.name;
@@ -666,13 +671,14 @@
           sm.textContent = a.size > 1048576 ? (a.size / 1048576).toFixed(1) + ' MB' : Math.ceil(a.size / 1024) + ' KB';
           li.append(sm);
         }
-        li.addEventListener('click', () => { selFile = a.id; render(); });
+        li.addEventListener('click', () => selectFile(a, g));
         li.addEventListener('mouseenter', () => prefetch(a));
         if (a.size <= 15 * 1048576 && (++preloaded) <= 15) prefetch(a, true);   // preload so a drag never has to wait
         li.addEventListener('dragstart', e => startDrag(e, a));
         listEl.appendChild(li);
       }
     }
+    listEl.scrollTop = keepScroll;
   }
   // ---------- 2b. email table + PDF export ----------
 
@@ -694,14 +700,15 @@
     } else {
       for (const m of mail) {
         const tr = document.createElement('tr');
-        if (m.id === selId) tr.className = 'sel';
+        tr.className = (m.id === selId ? 'sel' : '') + (m.id === hlMailId ? ' hl' : '');
         const cells = [[m.dateDisp || ''], [personShort(m.from), personFull(m.from)], [m.to.map(personShort).join('; '), m.to.map(personFull).join('; ')], [m.subject], [String(m.attCount), '', 'n'], [String(daysSince(m.t)), '', 'n']];
         for (const [txt, title, cls] of cells) { const td = document.createElement('td'); td.textContent = txt; td.title = title || txt; if (cls) td.className = cls; tr.appendChild(td); }
-        tr.addEventListener('click', () => { selId = m.id; renderMail(); goToMail(m); });
+        tr.addEventListener('click', () => selectMail(m));
         mailBody.appendChild(tr);
       }
     }
     mailWrap.scrollTop = top;
+    if (mail && mail.length) mailMsg.textContent = noteMsg;
     if (btnOne) { btnOne.disabled = !(mail && mail.length); btnAll.disabled = !(mail && mail.length); }
   }
 
@@ -733,6 +740,35 @@
     for (const h of all) if (h.cont && (!best || h.cont.clientWidth > best.clientWidth)) best = h.cont;
     return { cont: best, headers: best ? all.filter(h => h.cont === best) : all };
   }
+  // ---- cross-linking: email row <-> its attachments ----
+  const groupKey = g => (g.mid || '') + '|' + g.dateText + '|' + g.sender;
+  const groupOfMail = (m, groups) => groups.find(g => g.mid && g.mid === m.id) || groups.find(g => g.dateText && g.dateText === m.dateText && g.sender === personShort(m.from).slice(0, 60));
+  const mailOfGroup = (g, mail) => mail.find(m => g.mid && m.id === g.mid) || mail.find(m => g.dateText && m.dateText === g.dateText && g.sender === personShort(m.from).slice(0, 60));
+  // scroll `el` to the top of its scrolling container `cont` (below a sticky header of height `off`)
+  function toTop(cont, el, off) {
+    if (!cont || !el) return;
+    cont.scrollTo({ top: cont.scrollTop + (el.getBoundingClientRect().top - cont.getBoundingClientRect().top) - (off || 0), behavior: 'auto' });
+    el.scrollIntoView({ block: 'nearest' });     // also reveal it inside the panel if the panel itself is scrolled
+  }
+  function selectMail(m) {
+    selId = m.id; selFile = null; hlMailId = null; noteMsg = '';
+    const g = groupOfMail(m, buildGroups().groups);
+    hlGroupKey = g ? groupKey(g) : null;
+    if (!g) noteMsg = 'This email has no attachments.';
+    render();
+    if (g) toTop(listEl, listEl.querySelector('li.sep.hl'), 0);
+    goToMail(m);
+  }
+  function selectFile(a, g) {
+    selFile = a.id; hlGroupKey = null; noteMsg = '';
+    const mail = currentMail() || [];
+    const m = mailOfGroup(g, mail);
+    hlMailId = m ? m.id : null;
+    render();
+    const tr = mailBody.querySelector('tr.hl');
+    if (tr) { statusEl.textContent = ''; toTop(mailWrap, tr, (mailWrap.querySelector('thead') || {}).offsetHeight || 0); }
+  }
+
   async function goToMail(m) {
     const my = ++goToken;
     const want = norm(m.dateText || '');
