@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.2.5';
+  const VERSION = '0.2.6';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -394,7 +394,7 @@
   // ---------- 2. panel ----------
 
   let tipEl, tglRef, host, root, listEl, statusEl, pill, open = false, timer = null;
-  let bodyEl, selFile = null, mailWrap, mailBody, mailMsg, btnOne, btnAll, selId = null, selKey = null;
+  let bodyEl, selFile = null, mailWrap, mailBody, mailMsg, btnOne, btnAll, selId = null, selKey = null, hlMid = null; const pend = { list: null, mail: null };   // hlMid: email highlighted in light orange; pend: what to scroll to the top after the next render
 
   function build() {
     host = document.createElement('div');
@@ -430,6 +430,8 @@
         li{padding:4px 8px;border-radius:5px;cursor:grab;display:flex;gap:6px;align-items:flex-start;user-select:none}
         li:hover{background:#ffdcb8}
         li.sel,li.sel:hover{background:#ffc58a}
+        tbody tr.hl,tbody tr.hl:hover,li.hl,li.hl:hover{background:#ffe6c7}
+        li.sep.hl,li.sep.hl:hover{border-radius:5px}
         li span{flex:1;white-space:nowrap;font-size:11px;line-height:1.3}
         li small{color:#444;font-size:10px;white-space:nowrap;margin-top:1px}
         li.sep{cursor:default;align-items:center;gap:6px;padding:8px 2px 2px;color:#000}
@@ -638,23 +640,29 @@
     tipEl.textContent = 'Drag a file into an open File Explorer window. Source: ' + (source === 'rest' ? 'Outlook mail service' : 'page scan');
     tglRef.textContent = showAll ? `Showing all loaded files (${known.size}). Click to show only this email` : `Show all loaded files (${known.size})`;
     pill.textContent = total ? `📎 ${total} attachment${total === 1 ? '' : 's'} – drag me` : '📎 Attachments: none detected';
+    const keepTop = listEl.scrollTop;
     listEl.textContent = '';
     let preloaded = 0;
     if (!total) { const e = document.createElement('li'); e.style.cssText = 'cursor:default;color:#666;font-size:11px'; e.textContent = known.size ? 'No attachments from the selected email are on screen. Use "Show all loaded files" if you expect some.' : 'No attachments seen yet. If this email has attachments, press Ctrl+Shift+R once so Outlook reloads them.'; listEl.appendChild(e); }
     for (const g of groups) {
       const sep = document.createElement('li');
-      sep.className = 'sep';
+      const gMid = g.items[0] && g.items[0].rest ? g.items[0].rest.mid : null;
+      sep.className = 'sep' + (gMid && gMid === hlMid ? ' hl' : '');
+      if (gMid) sep.dataset.mid = gMid;
+      sep.addEventListener('click', () => { if (gMid) pickMail(gMid, 'mail'); });   // message row -> highlight it and bring it to the top of the email table
       const l1 = document.createElement('div'), l2 = document.createElement('div'), lab = document.createElement('span'), sv = document.createElement('button');
       l1.className = l2.className = 'line';
       lab.textContent = g.label; lab.title = g.label;
       sv.textContent = 'Save'; sv.title = 'Save only these files…';
-      sv.addEventListener('click', () => saveOne(g));
+      sv.addEventListener('click', e => { e.stopPropagation(); saveOne(g); });
       sep.append(l1, lab, sv, l2);
       listEl.appendChild(sep);
       for (const a of g.items) {
         const li = document.createElement('li');
         li.draggable = true;
-        if (selFile === a.id) li.className = 'sel';
+        const aMid = a.rest ? a.rest.mid : null;
+        li.className = (selFile === a.id ? 'sel' : '') + (aMid && aMid === hlMid ? ' hl' : '');
+        if (aMid) li.dataset.mid = aMid;
         const span = document.createElement('span');
         span.textContent = a.name;
         span.title = a.name;
@@ -666,13 +674,23 @@
           sm.textContent = a.size > 1048576 ? (a.size / 1048576).toFixed(1) + ' MB' : Math.ceil(a.size / 1024) + ' KB';
           li.append(sm);
         }
-        li.addEventListener('click', () => { selFile = a.id; render(); });
+        li.addEventListener('click', () => { selFile = a.id; if (aMid) pickMail(aMid, 'mail'); else render(); });   // file -> its email scrolls to the top of the table and is highlighted
         li.addEventListener('mouseenter', () => prefetch(a));
         if (a.size <= 15 * 1048576 && (++preloaded) <= 15) prefetch(a, true);   // preload so a drag never has to wait
         li.addEventListener('dragstart', e => startDrag(e, a));
         listEl.appendChild(li);
       }
     }
+    listEl.scrollTop = keepTop;
+    if (pend.list) { toTop(listEl, listEl.querySelector('li.sep[data-mid="' + pend.list + '"]'), 0); pend.list = null; }
+  }
+  // Scroll `el` to the top of its scroll container (offset = height of a sticky header, if any).
+  function toTop(box, el, offset) { if (el) box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - offset - 2; }
+  // Highlight one email (light orange) in both the table and the attachment list; `which` = the side that must scroll to it.
+  function pickMail(mid, which) {
+    hlMid = mid; selId = mid;
+    if (which === 'mail') pend.mail = mid; else pend.list = mid;
+    render();
   }
   // ---------- 2b. email table + PDF export ----------
 
@@ -694,14 +712,16 @@
     } else {
       for (const m of mail) {
         const tr = document.createElement('tr');
-        if (m.id === selId) tr.className = 'sel';
+        tr.className = (m.id === selId ? 'sel' : '') + (m.id === hlMid ? ' hl' : '');
+        tr.dataset.mid = m.id;
         const cells = [[m.dateDisp || ''], [personShort(m.from), personFull(m.from)], [m.to.map(personShort).join('; '), m.to.map(personFull).join('; ')], [m.subject], [String(m.attCount), '', 'n'], [String(daysSince(m.t)), '', 'n']];
         for (const [txt, title, cls] of cells) { const td = document.createElement('td'); td.textContent = txt; td.title = title || txt; if (cls) td.className = cls; tr.appendChild(td); }
-        tr.addEventListener('click', () => { selId = m.id; renderMail(); goToMail(m); });
+        tr.addEventListener('click', () => { pickMail(m.id, 'list'); goToMail(m); });   // email row -> its attachments scroll to the top of the list and are highlighted
         mailBody.appendChild(tr);
       }
     }
     mailWrap.scrollTop = top;
+    if (pend.mail) { const th = mailWrap.querySelector('thead'); toTop(mailWrap, mailBody.querySelector('tr[data-mid="' + pend.mail + '"]'), th ? th.offsetHeight : 0); pend.mail = null; }
     if (btnOne) { btnOne.disabled = !(mail && mail.length); btnAll.disabled = !(mail && mail.length); }
   }
 
