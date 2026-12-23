@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.3.3';
+  const VERSION = '0.3.4';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -420,6 +420,8 @@
         th{position:sticky;top:0;background:#fff2a8;color:#000;font-size:11px;text-align:left;padding:5px 8px;white-space:nowrap}
         td{font-size:11px;padding:4px 8px;white-space:nowrap;border-top:1px solid #eee;max-width:220px;overflow:hidden;text-overflow:ellipsis}
         td.n,th.n{text-align:right}
+        .cp{margin-left:6px;padding:0 6px;font:inherit;font-size:10px;line-height:15px;border:1px solid #bbb;border-radius:4px;background:#fff;color:#000;cursor:pointer}
+        .cp:hover{background:#ffdcb8;border-color:#e0a060}
         tbody tr{cursor:pointer}
         tbody tr:hover{background:#ffdcb8}
         tbody tr.sel,tbody tr.sel:hover{background:#ffc58a}
@@ -703,6 +705,15 @@
         tr.className = (m.id === selId ? 'sel' : '') + (m.id === hlMailId ? ' hl' : '');
         const cells = [[m.dateDisp || ''], [personShort(m.from), personFull(m.from)], [m.to.map(personShort).join('; '), m.to.map(personFull).join('; ')], [m.subject], [String(m.attCount), '', 'n'], [String(daysSince(m.t)), '', 'n']];
         for (const [txt, title, cls] of cells) { const td = document.createElement('td'); td.textContent = txt; td.title = title || txt; if (cls) td.className = cls; tr.appendChild(td); }
+        const sub = tr.children[3], cp = document.createElement('button');
+        cp.className = 'cp'; cp.textContent = 'Copy'; cp.title = 'Copy the subject';
+        cp.addEventListener('click', async e => {
+          e.stopPropagation();
+          try { await navigator.clipboard.writeText(m.subject); }
+          catch (_) { const ta = document.createElement('textarea'); ta.value = m.subject; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (__) {} ta.remove(); }
+          cp.textContent = 'Copied'; setTimeout(() => { cp.textContent = 'Copy'; }, 1200);
+        });
+        sub.appendChild(cp);
         tr.addEventListener('click', () => selectMail(m));
         mailBody.appendChild(tr);
       }
