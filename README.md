@@ -2,7 +2,7 @@
 
 Drag attachments from **Outlook on the web** straight into **File Explorer or the desktop**, instead of using each attachment's Download menu.
 
-Current version: **0.3.4**. Works in the browser and in the installed Outlook web app (PWA).
+Current version: **0.3.5**. Works in the browser and in the installed Outlook web app (PWA).
 
 ## Install (developer mode)
 
@@ -20,7 +20,7 @@ To update: remove the old extension, unzip the new version into a **new** folder
 - **Download selected email (PDF)** and **Download whole conversation (PDF)** open the browser's print dialog with a print-quality page (formatted body, tables, pictures; whole conversation oldest first). Choose **Save as PDF** as the destination. The suggested file name comes from the subject.
 - Select an email conversation. The panel lists its attachments, grouped per message with date and sender, in the order Outlook shows them.
 - **Drag** a row into an open File Explorer window or onto the desktop. Hover the row for a second first so the file is preloaded.
-- **Save** on a message header saves that message's files into a folder you pick. **Save all** creates one sub-folder per message.
+- **Save** on a message header and **Save all** create a folder per message, named `From_To_YYYY-MM-DD_HHmm`, inside the folder you pick. (Dragging a file into Explorer cannot create a folder: Chrome only passes a file name, so drag saves the single file.)
 - Selecting another conversation rescans automatically. "Show all loaded files" lists everything seen so far.
 - **Copy diagnostics** copies technical details (no file names or ids) to paste when reporting a problem.
 
