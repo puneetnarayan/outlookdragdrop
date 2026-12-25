@@ -16,7 +16,7 @@
   if (window.__oddLoaded) return;
   window.__oddLoaded = true;
 
-  const VERSION = '0.3.4';
+  const VERSION = '0.3.5';
   const DEBUG = true;
   const log = (...a) => DEBUG && console.log('[ODD]', ...a);
 
@@ -654,7 +654,7 @@
       const l1 = document.createElement('div'), l2 = document.createElement('div'), lab = document.createElement('span'), sv = document.createElement('button');
       l1.className = l2.className = 'line';
       lab.textContent = g.label; lab.title = g.label;
-      sv.textContent = 'Save'; sv.title = 'Save only these files…';
+      sv.textContent = 'Save'; sv.title = 'Save only these files into a new From_To_date folder…';
       sv.addEventListener('click', () => saveOne(g));
       sep.append(l1, lab, sv, l2);
       listEl.appendChild(sep);
@@ -961,11 +961,17 @@
     await w.write(blob);
     await w.close();
   }
-  // Sub-folder name per message: 2026-12-09_1138_Gr Usha
+  // Folder name per message: From_To_2026-12-09_1138 (From/To are the display names; extra recipients become "+N")
   function folderName(g) {
-    const m = g.dateText && g.dateText.match(/(\d{4})-(\d{2})-(\d{2})[ t]+(\d{1,2}):(\d{2})/i);
-    const d = m ? `${m[1]}-${m[2]}-${m[3]}_${m[4].padStart(2, '0')}${m[5]}` : safeName(g.dateText || 'Date not detected');
-    return (d + (g.sender ? '_' + safeName(g.sender).slice(0, 30) : '')).replace(/[. ]+$/, '').slice(0, 80) || 'attachments';
+    const mail = currentMail() || [], m = mailOfGroup(g, mail);
+    const src = (m && m.dateText) || g.dateText || '';
+    const dm = src.match(/(\d{4})-(\d{2})-(\d{2})[ t]+(\d{1,2}):(\d{2})/i);
+    const stamp = dm ? `${dm[1]}-${dm[2]}-${dm[3]}_${dm[4].padStart(2, '0')}${dm[5]}` : safeName(src || 'date not detected');
+    const part = (t, n) => safeName(t || '').replace(/\s+/g, ' ').trim().slice(0, n);
+    const from = part(m ? personShort(m.from) : g.sender, 30) || 'Unknown';
+    let to = 'Unknown';
+    if (m && m.to.length) to = part(personShort(m.to[0]), 30) + (m.to.length > 1 ? ` +${m.to.length - 1}` : '');
+    return `${from}_${to}_${stamp}`.replace(/[. ]+$/, '').slice(0, 120);
   }
   async function runSave(items, makeDirs) {
     statusEl.textContent = '';
@@ -988,7 +994,7 @@
     }
   }
   const saveAll = groups => runSave(groups.flatMap(g => g.items), groups.map(g => ({ g, list: g.items })));   // one sub-folder per message
-  const saveOne = g => runSave(g.items, [{ g: null, list: g.items }]);                                       // just this message, flat
+  const saveOne = g => runSave(g.items, [{ g, list: g.items }]);                                             // just this message, in its own From_To_date folder
 
   // Debug helpers for testing in the console.
   window.__odd = { rest: restState, failures, requests, get hasToken() { return !!authHeader; }, known, get latest() { return latestBatch; }, getCanary, attachmentUrl, ingest };
